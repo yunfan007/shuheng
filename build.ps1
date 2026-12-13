@@ -14,7 +14,8 @@
       Php      PHP 版 Vue 前端
       Manuals  两套 LaTeX 手册
       Package  Windows x64 安装包（默认框架依赖，可加 -SelfContained）
-      All      全部组件（默认）
+      All      全部组件
+    省略该参数时进入键盘菜单；非交互环境则默认构建 All。
     示例：-Components Aspnet,Manuals
 
 .PARAMETER Configuration
@@ -25,7 +26,7 @@
     可传相对路径（相对项目根目录）或绝对路径。
 
 .PARAMETER Interactive
-    显示交互式菜单，按编号选择要构建的组件。
+    强制打开键盘菜单，即使已经传入 -Components。
 
 .PARAMETER Clean
     构建前清理 release\.build 临时目录，不删除最终安装包和 PDF。
@@ -42,7 +43,11 @@
 
 .EXAMPLE
     .\build.ps1
-    构建全部组件并生成安装包。
+    打开键盘菜单，用方向键选择组件，空格勾选，回车开始构建。
+
+.EXAMPLE
+    .\build.ps1 -Components All
+    不经过菜单，直接构建全部组件并生成安装包。
 
 .EXAMPLE
     .\build.ps1 -Components Aspnet,Manuals
@@ -67,7 +72,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet('Aspnet', 'Php', 'Manuals', 'Package', 'All')]
-    [string[]]$Components = @('All'),
+    [string[]]$Components = @(),
 
     [ValidateSet('Debug', 'Release')]
     [string]$Configuration = 'Release',
@@ -199,8 +204,172 @@ $PhpTexDir = Join-Path $Root 'php\tex'
 # 组件选择
 # ─────────────────────────────────────────────────────────────
 
-function Select-ComponentsInteractive {
+function Test-KeyboardMenuAvailable {
+    if ([Console]::IsInputRedirected) {
+        return $false
+    }
+
+    try {
+        $null = [Console]::KeyAvailable
+        return $true
+    }
+    catch {
+        return $false
+    }
+}
+
+function Show-BuildMenu {
+    $items = @(
+        [pscustomobject]@{
+            Key         = 'Aspnet'
+            Label       = 'ASP.NET Core 9'
+            Description = '编译后端解决方案，并构建 Vue 前端'
+        },
+        [pscustomobject]@{
+            Key         = 'Php'
+            Label       = 'PHP 8.2'
+            Description = '构建 PHP 版 Vue 前端，产物写入 php\public'
+        },
+        [pscustomobject]@{
+            Key         = 'Manuals'
+            Label       = 'LaTeX 手册'
+            Description = '编译 ASP.NET 版与 PHP 版两本 PDF 手册'
+        },
+        [pscustomobject]@{
+            Key         = 'Package'
+            Label       = 'Windows x64 安装包'
+            Description = '发布并压缩安装包；如未构建 ASP.NET 会自动补构建'
+        }
+    )
+
+    $selected = New-Object 'System.Collections.Generic.HashSet[string]'
+    $index = 0
+    $status = ''
+    $originalCursorVisible = $true
+
+    try {
+        try {
+            $originalCursorVisible = [Console]::CursorVisible
+            [Console]::CursorVisible = $false
+        }
+        catch {
+            # 某些终端不支持隐藏光标，忽略即可。
+        }
+
+        while ($true) {
+            Clear-Host
+            Write-Host ""
+            Write-Host "  枢衡构建中心" -ForegroundColor White
+            Write-Host "  $Version · $Configuration" -ForegroundColor DarkGray
+            Write-Host ""
+            Write-Host "  用方向键移动，空格勾选，回车开始。" -ForegroundColor Gray
+            Write-Host ""
+
+            for ($i = 0; $i -lt $items.Count; $i++) {
+                $item = $items[$i]
+                $pointer = if ($i -eq $index) { '>' } else { ' ' }
+                $mark = if ($selected.Contains($item.Key)) { '[x]' } else { '[ ]' }
+                $line = "  {0} {1}  {2}. {3}" -f $pointer, $mark, ($i + 1), $item.Label
+
+                if ($i -eq $index) {
+                    Write-Host $line -ForegroundColor Cyan
+                    Write-Host ("        {0}" -f $item.Description) -ForegroundColor DarkCyan
+                }
+                else {
+                    Write-Host $line -ForegroundColor Gray
+                    Write-Host ("        {0}" -f $item.Description) -ForegroundColor DarkGray
+                }
+            }
+
+            $selectedLabels = @($items | Where-Object { $selected.Contains($_.Key) } | ForEach-Object { $_.Label })
+            Write-Host ""
+            if ($selectedLabels.Count -eq 0) {
+                Write-Host "  已选：未选择任何组件" -ForegroundColor DarkYellow
+            }
+            else {
+                Write-Host ("  已选：{0}" -f ($selectedLabels -join '、')) -ForegroundColor Green
+            }
+
+            Write-Host ""
+            Write-Host "  ↑/↓ 移动    空格 勾选    A 全选    N 清空    1-4 快速勾选" -ForegroundColor DarkGray
+            Write-Host "  Enter 开始构建    Q 退出" -ForegroundColor DarkGray
+
+            if (-not [string]::IsNullOrWhiteSpace($status)) {
+                Write-Host ""
+                Write-Host "  $status" -ForegroundColor Yellow
+            }
+
+            $key = [Console]::ReadKey($true)
+            $status = ''
+
+            switch ($key.Key.ToString()) {
+                'UpArrow' {
+                    $index = ($index - 1 + $items.Count) % $items.Count
+                }
+                'DownArrow' {
+                    $index = ($index + 1) % $items.Count
+                }
+                'Spacebar' {
+                    $keyName = $items[$index].Key
+                    if ($selected.Contains($keyName)) {
+                        [void]$selected.Remove($keyName)
+                    }
+                    else {
+                        [void]$selected.Add($keyName)
+                    }
+                }
+                'Enter' {
+                    if ($selected.Count -gt 0) {
+                        return @($items | Where-Object { $selected.Contains($_.Key) } | ForEach-Object { $_.Key })
+                    }
+                    $status = '请至少选择一个组件，再按回车。'
+                }
+                'A' {
+                    foreach ($item in $items) {
+                        [void]$selected.Add($item.Key)
+                    }
+                }
+                'N' {
+                    $selected.Clear()
+                }
+                'D1' {
+                    $keyName = $items[0].Key
+                    if ($selected.Contains($keyName)) { [void]$selected.Remove($keyName) } else { [void]$selected.Add($keyName) }
+                }
+                'D2' {
+                    $keyName = $items[1].Key
+                    if ($selected.Contains($keyName)) { [void]$selected.Remove($keyName) } else { [void]$selected.Add($keyName) }
+                }
+                'D3' {
+                    $keyName = $items[2].Key
+                    if ($selected.Contains($keyName)) { [void]$selected.Remove($keyName) } else { [void]$selected.Add($keyName) }
+                }
+                'D4' {
+                    $keyName = $items[3].Key
+                    if ($selected.Contains($keyName)) { [void]$selected.Remove($keyName) } else { [void]$selected.Add($keyName) }
+                }
+                'Q' {
+                    exit 0
+                }
+                'Escape' {
+                    exit 0
+                }
+            }
+        }
+    }
+    finally {
+        try {
+            [Console]::CursorVisible = $originalCursorVisible
+        }
+        catch {
+            # 恢复光标失败时不影响构建结果。
+        }
+    }
+}
+
+function Select-ComponentsByNumber {
     Write-Host ""
+    Write-Host "键盘菜单不可用，改用编号输入。" -ForegroundColor Yellow
     Write-Host "枢衡构建菜单" -ForegroundColor White
     Write-Host "  1. ASP.NET Core 解决方案与前端"
     Write-Host "  2. PHP 前端"
@@ -269,8 +438,20 @@ function Expand-Components {
     return @($order | Where-Object { $set.ContainsKey($_) })
 }
 
-if ($Interactive) {
-    $Components = Select-ComponentsInteractive
+# 没有显式传入 -Components 时进入键盘菜单；在重定向或无控制台环境中
+# 自动退回 All，避免自动化流程因为等待按键而卡住。
+$componentsSpecified = $PSBoundParameters.ContainsKey('Components')
+if ($Interactive -or -not $componentsSpecified) {
+    if (Test-KeyboardMenuAvailable) {
+        $Components = Show-BuildMenu
+    }
+    elseif ($Interactive) {
+        $Components = Select-ComponentsByNumber
+    }
+    else {
+        $Components = @('All')
+        Write-Note "未检测到可交互控制台，按全部组件构建。"
+    }
 }
 
 $Selected = Expand-Components -InputComponents $Components
