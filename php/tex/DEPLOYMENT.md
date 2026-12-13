@@ -235,10 +235,15 @@ server {
 
     # 静态资源缓存；文件名带哈希，可长缓存
     location ^~ /assets/ {
-        expires 30d;
+        expires 1y;
         add_header Cache-Control "public, immutable";
         access_log off;
     }
+
+    # 文本类资源压缩；图片、字体通常已是压缩格式，不再重复压缩
+    gzip on;
+    gzip_min_length 1024;
+    gzip_types text/css application/javascript application/json image/svg+xml;
 
     # 禁止访问隐藏文件、备份文件和敏感目录（纵深防御）
     location ~ /\.(?!well-known) { deny all; }

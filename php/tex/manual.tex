@@ -427,6 +427,8 @@ php -S 127.0.0.1:8080 -t public public/router.php
   \item DELETE：撤销/删除。
 \end{itemize}
 
+只读探针 \texttt{GET /api/health} 不需要登录，返回产品名、版本、运行时与服务器时间，并实际查询一次数据库，供反向代理与监控做存活检查。
+
 列表接口统一返回：
 
 \begin{lstlisting}
