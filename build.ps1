@@ -95,6 +95,7 @@ $ProgressPreference = 'SilentlyContinue'
 
 $Root = $PSScriptRoot
 $script:NpmExe = $null
+$script:AspnetPrepared = $false
 $script:AspnetCompiled = $false
 
 # ─────────────────────────────────────────────────────────────
@@ -446,6 +447,75 @@ function Expand-Components {
     return @($order | Where-Object { $set.ContainsKey($_) })
 }
 
+function Test-BuildPrerequisites {
+    param([string[]]$SelectedComponents)
+
+    $problems = New-Object 'System.Collections.Generic.List[string]'
+    $needDotnet = $SelectedComponents -contains 'Aspnet' -or $SelectedComponents -contains 'Package'
+    $needNpm = $SelectedComponents -contains 'Aspnet' -or $SelectedComponents -contains 'Php' -or $SelectedComponents -contains 'Package'
+    $needXeLatex = $SelectedComponents -contains 'Manuals'
+
+    if ($needDotnet) {
+        if (-not (Get-Command 'dotnet' -ErrorAction SilentlyContinue)) {
+            $problems.Add('缺少 dotnet，请安装 .NET 9 SDK。')
+        }
+        else {
+            $sdks = @(& dotnet --list-sdks 2>$null)
+            if (-not ($sdks | Where-Object { $_ -match '^\s*9\.' })) {
+                $problems.Add('未检测到 .NET 9 SDK，请安装或切换 SDK 版本。')
+            }
+        }
+
+        if (-not (Test-Path -LiteralPath $AspnetSln)) {
+            $problems.Add("缺少解决方案文件：$AspnetSln")
+        }
+        if (-not (Test-Path -LiteralPath $AspnetApiProject)) {
+            $problems.Add("缺少 API 项目：$AspnetApiProject")
+        }
+    }
+
+    if ($needNpm) {
+        $npm = Get-Command 'npm.cmd' -ErrorAction SilentlyContinue
+        if ($null -eq $npm) {
+            $npm = Get-Command 'npm' -ErrorAction SilentlyContinue
+        }
+        if ($null -eq $npm) {
+            $problems.Add('缺少 npm，请安装 Node.js 18+ 并加入 PATH。')
+        }
+    }
+
+    if ($SelectedComponents -contains 'Aspnet' -and -not (Test-Path -LiteralPath (Join-Path $AspnetWebDir 'package.json'))) {
+        $problems.Add("缺少 ASP.NET 前端项目：$AspnetWebDir")
+    }
+    if ($SelectedComponents -contains 'Php' -and -not (Test-Path -LiteralPath (Join-Path $PhpFrontendDir 'package.json'))) {
+        $problems.Add("缺少 PHP 前端项目：$PhpFrontendDir")
+    }
+
+    if ($needXeLatex) {
+        if (-not (Get-Command 'xelatex' -ErrorAction SilentlyContinue)) {
+            $problems.Add('缺少 xelatex，请安装 TeX Live 或 MiKTeX 并加入 PATH。')
+        }
+        if (-not (Test-Path -LiteralPath (Join-Path $AspnetTexDir 'shuheng-manual.tex'))) {
+            $problems.Add("缺少 ASP.NET 手册源文件：$AspnetTexDir")
+        }
+        if (-not (Test-Path -LiteralPath (Join-Path $PhpTexDir 'manual.tex'))) {
+            $problems.Add("缺少 PHP 手册源文件：$PhpTexDir")
+        }
+    }
+
+    if ($problems.Count -gt 0) {
+        Write-Host ""
+        Write-Host "构建环境检查未通过：" -ForegroundColor Red
+        foreach ($problem in $problems) {
+            Write-Host "  - $problem" -ForegroundColor Yellow
+        }
+        Fail "请先补齐上述依赖，或调整要构建的组件。"
+    }
+
+    Write-Ok "构建环境检查通过。"
+}
+
+
 # 没有显式传入 -Components 时进入键盘菜单；在重定向或无控制台环境中
 # 自动退回 All，避免自动化流程因为等待按键而卡住。
 $componentsSpecified = $PSBoundParameters.ContainsKey('Components')
@@ -466,6 +536,8 @@ $Selected = Expand-Components -InputComponents $Components
 if ($Selected.Count -eq 0) {
     Fail "未选择任何构建组件。"
 }
+
+Test-BuildPrerequisites -SelectedComponents $Selected
 
 Write-Host ""
 Write-Host "枢衡 $Version 构建" -ForegroundColor White
@@ -545,8 +617,8 @@ function Invoke-NpmBuild {
 # ASP.NET Core
 # ─────────────────────────────────────────────────────────────
 
-function Invoke-AspnetBuild {
-    if ($script:AspnetCompiled) {
+function Invoke-AspnetPrepare {
+    if ($script:AspnetPrepared) {
         return
     }
 
@@ -567,6 +639,16 @@ function Invoke-AspnetBuild {
         Write-Note "已指定 -NoRestore，跳过 dotnet restore。"
     }
 
+    $script:AspnetPrepared = $true
+}
+
+function Invoke-AspnetBuild {
+    if ($script:AspnetCompiled) {
+        return
+    }
+
+    Invoke-AspnetPrepare
+
     Write-Step "编译 ASP.NET 解决方案"
     $buildArgs = @('build', $AspnetSln, '-c', $Configuration, '--nologo', '--no-restore')
     Invoke-External -FilePath 'dotnet' -Arguments $buildArgs `
@@ -574,12 +656,6 @@ function Invoke-AspnetBuild {
     Write-Ok "ASP.NET 编译完成"
 
     $script:AspnetCompiled = $true
-}
-
-function Ensure-AspnetCompiled {
-    if (-not $script:AspnetCompiled) {
-        Invoke-AspnetBuild
-    }
 }
 
 # ─────────────────────────────────────────────────────────────
@@ -605,7 +681,7 @@ function Clear-LatexIntermediate {
         [string]$JobName
     )
 
-    $extensions = @('.aux', '.log', '.out', '.toc', '.fls', '.fdb_latexmk', '.synctex.gz', '.xdv')
+    $extensions = @('.aux', '.log', '.out', '.toc', '.fls', '.fdb_latexmk', '.synctex.gz', '.xdv', '.pdf')
     foreach ($extension in $extensions) {
         $path = Join-Path $Directory ($JobName + $extension)
         if (Test-Path -LiteralPath $path) {
@@ -688,7 +764,11 @@ function Invoke-ManualsBuild {
 # ─────────────────────────────────────────────────────────────
 
 function Invoke-PackageBuild {
-    Ensure-AspnetCompiled
+    # 只打安装包时不必先执行一次 dotnet build；publish 本身会完成编译。
+    # 但仍需先构建前端并还原依赖，否则发布目录会缺少 wwwroot。
+    if (-not $script:AspnetCompiled) {
+        Invoke-AspnetPrepare
+    }
     Assert-Command -Name 'dotnet' -Hint '请安装 .NET 9 SDK。'
 
     $publishDir = Join-Path $BuildRoot 'publish-win-x64'
