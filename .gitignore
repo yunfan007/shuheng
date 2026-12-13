@@ -1,0 +1,44 @@
+# 构建输出
+**/bin/
+**/obj/
+**/node_modules/
+aspnet/src/Shuheng.Api/wwwroot/
+*.trx
+TestResults/
+coverage*
+
+# 运行时数据
+**/App_Data/*.db
+**/App_Data/*.db-*
+**/App_Data/uploads/
+php/storage/*.db
+php/storage/*.db.*
+php/storage/*.db-*
+php/storage/*.bak*
+php/storage/logs/*
+php/storage/uploads/*
+php/storage/tmp/*
+php/storage/app.key
+
+# 本地产物与编辑器文件
+release/
+aspnet/tex/*.aux
+aspnet/tex/*.log
+aspnet/tex/*.out
+aspnet/tex/*.toc
+aspnet/tex/*.pdf
+php/tex/*.aux
+php/tex/*.log
+php/tex/*.out
+php/tex/*.toc
+php/tex/*.pdf
+aspnet/release/
+*.zip
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/
+*.user
+*.suo
+.vs/
