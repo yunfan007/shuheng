@@ -1,0 +1,21 @@
+# 运行时数据：数据库、日志、上传、临时钥匙环、主密钥
+storage/*.db
+storage/*.db.*
+storage/*.db-*
+storage/*.bak*
+storage/logs/*
+storage/uploads/*
+storage/tmp/*
+storage/app.key
+
+# 前端依赖与本地构建缓存
+frontend/node_modules/
+frontend/.vite/
+frontend/dist/
+
+# 编辑器与系统文件
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/

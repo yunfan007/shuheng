@@ -1,0 +1,387 @@
+<?php
+declare(strict_types=1);
+
+namespace Shuheng\Controllers;
+
+use Shuheng\Auth;
+use Shuheng\Db;
+use Shuheng\DomainException;
+use Shuheng\ExamScoring;
+use Shuheng\Labels;
+use Shuheng\Response;
+use Shuheng\Sequence;
+use Shuheng\Support;
+
+/**
+ * 在线考试：命题 → 审定 → 设考场 → 报名 → 核发准考证 → 入场答题 → 交卷评阅 → 出证。
+ * 试卷分值必须等于卷面总分才能审定；补考间隔按“最近一次未通过”计算，连续两次未通过延长到三十日。
+ */
+final class ExamsController extends Controller
+{
+    public function sessions(): Response
+    {
+        $this->app->requireMember();
+        $rows = Db::all(
+            'SELECT s.*, p.title AS paper, p.pass_score, p.total_score,
+                    (SELECT COUNT(*) FROM exam_registrations r WHERE r.session_id = s.id) AS registered
+             FROM exam_sessions s JOIN exam_papers p ON p.id = s.paper_id ORDER BY s.id DESC'
+        );
+        $now = Support::now();
+        foreach ($rows as &$row) {
+            $row['is_open'] = $row['status'] === 'Scheduled' && $row['starts_at'] <= $now && $row['ends_at'] >= $now;
+            $row['status_label'] = Labels::of($row['status']);
+        }
+        return $this->ok($rows);
+    }
+
+    public function storeSession(): Response
+    {
+        $this->app->requireAdmin();
+        $data = $this->app->request->body;
+        $paper = $this->find('exam_papers', Support::int($data['paperId'] ?? 0), '试卷不存在。');
+        if ($paper['status'] !== 'Approved') throw new DomainException('只有已审定试卷可以设考场。');
+        $starts = Support::str($data['startsAt'] ?? '');
+        $ends = Support::str($data['endsAt'] ?? '');
+        if ($starts === '' || $ends === '' || $ends <= $starts) throw new DomainException('结束时间必须晚于开始时间。');
+        $id = Db::insert('exam_sessions', [
+            'paper_id' => $paper['id'], 'title' => Support::str($data['title'] ?? $paper['title']),
+            'starts_at' => $starts, 'ends_at' => $ends, 'status' => 'Scheduled',
+            'entry_url' => '', 'venue' => Support::str($data['venue'] ?? '线上考场'), 'created_at' => Support::now(),
+        ]);
+        return $this->ok(['id' => $id], 201);
+    }
+
+    public function closeSession(string $id): Response
+    {
+        $this->app->requireAdmin();
+        $session = $this->find('exam_sessions', (int) $id, '考场不存在。');
+        if (in_array($session['status'], ['Published', 'Cancelled'], true)) throw new DomainException('该考场已结束。');
+        Db::update('exam_sessions', ['status' => 'Published'], 'id = ?', [$session['id']]);
+        Db::update('exam_attempts', ['status' => 'Submitted'], "registration_id IN (SELECT id FROM exam_registrations WHERE session_id = ?) AND status = 'InProgress'", [$session['id']]);
+        $this->app->audit('结束考场', 'exam', $session['title']);
+        return $this->ok(['ok' => true]);
+    }
+
+    public function papers(): Response
+    {
+        $this->app->requireMember();
+        $rows = Db::all(
+            'SELECT p.*, c.name AS certification, (SELECT COUNT(*) FROM exam_questions q WHERE q.paper_id = p.id) AS questions
+             FROM exam_papers p LEFT JOIN certifications c ON c.id = p.certification_id ORDER BY p.id DESC'
+        );
+        foreach ($rows as &$row) $row['status_label'] = Labels::of($row['status']);
+        return $this->ok($rows);
+    }
+
+    public function storePaper(): Response
+    {
+        $this->app->requireAdmin();
+        $data = $this->app->request->body;
+        $title = Support::str($data['title'] ?? '');
+        if ($title === '') throw new DomainException('试卷名称不能为空。');
+        $total = Support::float($data['totalScore'] ?? 160, 160);
+        $pass = Support::float($data['passScore'] ?? 96, 96);
+        if ($total <= 0 || $pass <= 0 || $pass > $total) throw new DomainException('及格分必须大于零且不超过卷面总分。');
+        $certId = Support::int($data['certificationId'] ?? 0) ?: null;
+        if ($certId) $this->find('certifications', $certId, '认证项目不存在。');
+        $id = Db::insert('exam_papers', [
+            'title' => $title, 'type' => Support::str($data['type'] ?? 'JointA'), 'certification_id' => $certId,
+            'duration_minutes' => max(1, Support::int($data['durationMinutes'] ?? 90, 90)),
+            'total_score' => $total, 'pass_score' => $pass, 'status' => 'Draft',
+            'basis' => Support::str($data['basis'] ?? ''), 'approved_at' => '', 'created_at' => Support::now(),
+        ]);
+        return $this->ok(['id' => $id], 201);
+    }
+
+    public function question(string $id): Response
+    {
+        $this->app->requireAdmin();
+        $paper = $this->find('exam_papers', (int) $id, '试卷不存在。');
+        if ($paper['status'] !== 'Draft') throw new DomainException('只有草拟试卷可以增题。');
+        $data = $this->app->request->body;
+        $section = Support::str($data['section'] ?? 'SingleChoice');
+        if (!in_array($section, ['SingleChoice', 'MultipleChoice', 'TrueFalse', 'Cloze', 'Essay'], true)) throw new DomainException('题型无效。');
+        $number = Support::int($data['number'] ?? 0);
+        if ($number <= 0) throw new DomainException('题号必须为正整数。');
+        $options = $data['options'] ?? [];
+        if (!is_array($options)) $options = [];
+        if (in_array($section, ['SingleChoice', 'MultipleChoice', 'Cloze'], true) && count($options) < 2) throw new DomainException('选择题至少需要两个选项。');
+        $score = Support::float($data['score'] ?? 0);
+        if ($score <= 0) throw new DomainException('题目分值必须大于零。');
+        $qid = Db::insert('exam_questions', [
+            'paper_id' => $paper['id'], 'section' => $section, 'number' => $number,
+            'stem' => Support::str($data['stem'] ?? ''), 'options_json' => Support::encodeJson($options),
+            'answer' => Support::str($data['answer'] ?? ''), 'score' => $score,
+            'cloze_group' => Support::str($data['clozeGroup'] ?? ''), 'explanation' => Support::str($data['explanation'] ?? ''),
+            'created_at' => Support::now(),
+        ]);
+        return $this->ok(['id' => $qid], 201);
+    }
+
+    public function approvePaper(string $id): Response
+    {
+        $this->app->requireAdmin();
+        $paper = $this->find('exam_papers', (int) $id, '试卷不存在。');
+        if ($paper['status'] !== 'Draft') throw new DomainException('只有草拟试卷可以审定。');
+        $questions = Db::all('SELECT * FROM exam_questions WHERE paper_id = ?', [$paper['id']]);
+        if (!$questions) throw new DomainException('试卷尚无题目。');
+        $sum = array_sum(array_map(fn($q) => (float) $q['score'], $questions));
+        if (abs($sum - (float) $paper['total_score']) > 0.001) throw new DomainException('题目分值合计 ' . $sum . ' 与卷面总分 ' . $paper['total_score'] . ' 不一致。');
+        Db::update('exam_papers', ['status' => 'Approved', 'approved_at' => Support::now()], 'id = ?', [$paper['id']]);
+        $this->app->audit('审定试卷', 'exam', $paper['title']);
+        return $this->ok(['ok' => true]);
+    }
+
+    public function register(string $sessionId): Response
+    {
+        $member = $this->app->requireMember();
+        if (!in_array($member['status'], ['Active'], true)) throw new DomainException('当前会员状态不能报名考试。');
+        $session = $this->find('exam_sessions', (int) $sessionId, '考场不存在。');
+        $now = Support::now();
+        if ($session['status'] !== 'Scheduled' || $session['starts_at'] > $now || $session['ends_at'] < $now) throw new DomainException('该考场当前不接受报名。');
+        $data = $this->app->request->body;
+        $levelRank = max(1, min(3, Support::int($data['levelRank'] ?? 1, 1)));
+        $paper = $this->find('exam_papers', (int) $session['paper_id'], '试卷不存在。');
+        if (Db::exists('exam_registrations', 'session_id = ? AND member_id = ?', [$session['id'], $member['id']])) throw new DomainException('您已报名本场考试。');
+        $isRetake = Support::bool($data['isRetake'] ?? false);
+        $prior = (int) Db::val('SELECT COUNT(*) FROM exam_attempts a JOIN exam_registrations r ON r.id = a.registration_id WHERE r.member_id = ? AND r.session_id IN (SELECT id FROM exam_sessions WHERE paper_id = ?)', [$member['id'], $paper['id']]);
+        if ($isRetake) {
+            $last = Db::one(
+                'SELECT a.* FROM exam_attempts a JOIN exam_registrations r ON r.id = a.registration_id WHERE r.member_id = ? AND r.session_id IN (SELECT id FROM exam_sessions WHERE paper_id = ?) ORDER BY a.id DESC LIMIT 1',
+                [$member['id'], $paper['id']]
+            );
+            if (!$last) throw new DomainException('没有可补考的历史成绩。');
+            if ((int) $last['passed'] === 1) throw new DomainException('该科目已通过，无需补考。');
+            $lastTwo = Db::all('SELECT passed FROM exam_attempts a JOIN exam_registrations r ON r.id = a.registration_id WHERE r.member_id = ? AND r.session_id IN (SELECT id FROM exam_sessions WHERE paper_id = ?) ORDER BY a.id DESC LIMIT 2', [$member['id'], $paper['id']]);
+            $baseGap = max(1, min(365, (int) Db::val('SELECT value FROM settings WHERE key = ?', ['exam.retake_gap_days'])));
+            if ($baseGap <= 0) $baseGap = 7;
+            $gapDays = count($lastTwo) >= 2 && (int) $lastTwo[0]['passed'] === 0 && (int) $lastTwo[1]['passed'] === 0 ? max(30, $baseGap) : $baseGap;
+            $next = (new \DateTimeImmutable($last['submitted_at'] ?: $last['created_at'], new \DateTimeZone('UTC')))->modify("+{$gapDays} days")->format(Support::DATE_FORMAT);
+            if ($next > $now) throw new DomainException('补考间隔未满，最早可于 ' . $next . ' 报名。');
+        }
+        if ($paper['certification_id'] && $levelRank > 1) {
+            $prev = Db::one('SELECT * FROM certification_levels WHERE certification_id = ? AND rank = ?', [$paper['certification_id'], $levelRank - 1]);
+            if ($prev) {
+                $held = Db::one("SELECT h.id FROM certification_holders h JOIN certification_levels l ON l.id = h.level_id WHERE h.member_id = ? AND h.certification_id = ? AND l.name = ? AND h.status = 'Valid' AND h.expires_at > ?", [$member['id'], $paper['certification_id'], $prev['name'], $now]);
+                if (!$held) throw new DomainException('报考该级别须先取得' . $prev['name'] . '证书。');
+            }
+        }
+        $id = Db::insert('exam_registrations', [
+            'session_id' => $session['id'], 'member_id' => $member['id'], 'is_retake' => $isRetake ? 1 : 0,
+            'attempt_no' => $prior + 1, 'level_rank' => $levelRank, 'status' => 'Registered', 'ticket_no' => '',
+            'contact' => Support::str($data['contact'] ?? ''), 'note' => '', 'created_at' => $now,
+        ]);
+        return $this->ok(['id' => $id, 'attemptNo' => $prior + 1], 201);
+    }
+
+    public function myRegistrations(): Response
+    {
+        $member = $this->app->requireMember();
+        $rows = Db::all(
+            'SELECT r.*, s.title AS session, p.title AS paper, p.pass_score, p.total_score,
+                    (SELECT a.id FROM exam_attempts a WHERE a.registration_id = r.id ORDER BY a.id DESC LIMIT 1) AS attempt_id
+             FROM exam_registrations r JOIN exam_sessions s ON s.id = r.session_id JOIN exam_papers p ON p.id = s.paper_id
+             WHERE r.member_id = ? ORDER BY r.id DESC',
+            [$member['id']]
+        );
+        foreach ($rows as &$row) $row['status_label'] = Labels::of($row['status']);
+        return $this->ok($rows);
+    }
+
+    public function myAttempts(): Response
+    {
+        $member = $this->app->requireMember();
+        $rows = Db::all(
+            'SELECT a.*, p.title AS paper, s.title AS session, r.level_rank FROM exam_attempts a
+             JOIN exam_registrations r ON r.id = a.registration_id JOIN exam_sessions s ON s.id = r.session_id
+             JOIN exam_papers p ON p.id = s.paper_id WHERE r.member_id = ? ORDER BY a.id DESC',
+            [$member['id']]
+        );
+        foreach ($rows as &$row) $row['status_label'] = Labels::of($row['status']);
+        return $this->ok($rows);
+    }
+
+    public function sessionRegistrations(string $id): Response
+    {
+        $this->app->requireAdmin();
+        $session = $this->find('exam_sessions', (int) $id, '考场不存在。');
+        $rows = Db::all(
+            'SELECT r.*, m.display_name AS member, m.handle, (SELECT a.id FROM exam_attempts a WHERE a.registration_id = r.id ORDER BY a.id DESC LIMIT 1) AS attempt_id
+             FROM exam_registrations r JOIN members m ON m.id = r.member_id WHERE r.session_id = ? ORDER BY r.id',
+            [$session['id']]
+        );
+        return $this->ok($rows);
+    }
+
+    public function admit(string $id): Response
+    {
+        $this->app->requireAdmin();
+        $reg = $this->find('exam_registrations', (int) $id, '报名记录不存在。');
+        if ($reg['status'] !== 'Registered') throw new DomainException('当前报名状态不能核发准考证。');
+        $ticket = Sequence::next('ADM', (int) date('Y'));
+        Db::update('exam_registrations', ['status' => 'Admitted', 'ticket_no' => $ticket], 'id = ?', [$reg['id']]);
+        $this->app->notify((int) $reg['member_id'], '准考证已核发', '准考证号 ' . $ticket, 'Exam', 'exam_registration', (int) $reg['id']);
+        return $this->ok(['ticketNo' => $ticket]);
+    }
+
+    public function startAttempt(string $id): Response
+    {
+        $member = $this->app->requireMember();
+        $reg = $this->find('exam_registrations', (int) $id, '报名记录不存在。');
+        if ((int) $reg['member_id'] !== (int) $member['id']) throw new \Shuheng\ForbiddenException('只能进入本人的考场。');
+        if ($reg['status'] !== 'Admitted') throw new DomainException('尚未核发准考证或已入场。');
+        $session = $this->find('exam_sessions', (int) $reg['session_id'], '考场不存在。');
+        $now = Support::now();
+        if ($session['status'] !== 'Scheduled' || $session['ends_at'] < $now) throw new DomainException('考场已关闭。');
+        if ($session['starts_at'] > $now) throw new DomainException('考场尚未开考。');
+        $existing = Db::one('SELECT * FROM exam_attempts WHERE registration_id = ? ORDER BY id DESC LIMIT 1', [$reg['id']]);
+        if ($existing) return $this->ok(['id' => $existing['id']]);
+        $id2 = Db::insert('exam_attempts', [
+            'registration_id' => $reg['id'], 'started_at' => $now, 'submitted_at' => '',
+            'objective_score' => 0, 'subjective_score' => 0, 'total_score' => 0, 'passed' => 0,
+            'grader_id' => null, 'graded_at' => '', 'answers_json' => '{}', 'status' => 'InProgress',
+            'remark' => '', 'created_at' => $now,
+        ]);
+        return $this->ok(['id' => $id2], 201);
+    }
+
+    public function attempts(): Response
+    {
+        $this->app->requireAdmin();
+        $status = Support::str($this->app->request->query('status'));
+        $where = '1=1';
+        $params = [];
+        if ($status !== '') { $where .= ' AND a.status = ?'; $params[] = $status; }
+        $rows = Db::all(
+            "SELECT a.*, m.display_name AS member, m.handle, p.title AS paper, s.title AS session,
+                    (SELECT COALESCE(SUM(q.score),0) FROM exam_questions q WHERE q.paper_id = p.id AND q.section = 'Essay') AS essay_max
+             FROM exam_attempts a JOIN exam_registrations r ON r.id = a.registration_id JOIN members m ON m.id = r.member_id
+             JOIN exam_sessions s ON s.id = r.session_id JOIN exam_papers p ON p.id = s.paper_id
+             WHERE {$where} ORDER BY a.id DESC",
+            $params
+        );
+        return $this->ok($rows);
+    }
+
+    public function attempt(string $id): Response
+    {
+        $member = $this->app->requireMember();
+        $attempt = $this->find('exam_attempts', (int) $id, '答卷不存在。');
+        $reg = $this->find('exam_registrations', (int) $attempt['registration_id'], '报名记录不存在。');
+        $isOwner = (int) $reg['member_id'] === (int) $member['id'];
+        if (!$isOwner && !Auth::isAdmin((int) $member['id'])) throw new \Shuheng\ForbiddenException('无权查看他人答卷。');
+        $session = $this->find('exam_sessions', (int) $reg['session_id'], '考场不存在。');
+        $paper = $this->find('exam_papers', (int) $session['paper_id'], '试卷不存在。');
+        $questions = Db::all('SELECT * FROM exam_questions WHERE paper_id = ? ORDER BY number, id', [$paper['id']]);
+        $answers = Support::decodeJson($attempt['answers_json'] ?? '{}', []);
+        $inProgress = $attempt['status'] === 'InProgress';
+        foreach ($questions as &$question) {
+            $question['my_answer'] = (string) ($answers[(string) $question['id']] ?? '');
+            if ($inProgress) { $question['answer'] = ''; $question['explanation'] = ''; }
+        }
+        $remaining = 0;
+        if ($inProgress) {
+            $endByDuration = (new \DateTimeImmutable($attempt['started_at'], new \DateTimeZone('UTC')))->modify('+' . (int) $paper['duration_minutes'] . ' minutes')->format(Support::DATE_FORMAT);
+            $limit = min($endByDuration, $session['ends_at']);
+            $remaining = max(0, strtotime($limit) - time());
+        }
+        return $this->ok([
+            'id' => $attempt['id'], 'paper' => $paper['title'], 'pass_score' => $paper['pass_score'], 'total_score' => $paper['total_score'],
+            'status' => $attempt['status'], 'status_label' => Labels::of($attempt['status']), 'questions' => $questions,
+            'objective_score' => $attempt['objective_score'], 'subjective_score' => $attempt['subjective_score'], 'passed' => (bool) $attempt['passed'],
+            'remaining_seconds' => $remaining, 'in_progress' => $inProgress, 'member_id' => (int) $reg['member_id'],
+        ]);
+    }
+
+    public function saveAnswers(string $id): Response
+    {
+        $member = $this->app->requireMember();
+        $attempt = $this->find('exam_attempts', (int) $id, '答卷不存在。');
+        $reg = $this->find('exam_registrations', (int) $attempt['registration_id'], '报名记录不存在。');
+        if ((int) $reg['member_id'] !== (int) $member['id']) throw new \Shuheng\ForbiddenException('只能保存本人答卷。');
+        if ($attempt['status'] !== 'InProgress') throw new DomainException('答卷已冻结，不能修改。');
+        $items = $this->app->request->input('answers', []);
+        if (!is_array($items)) throw new DomainException('答案格式无效。');
+        $answers = Support::decodeJson($attempt['answers_json'] ?? '{}', []);
+        foreach ($items as $item) {
+            $qid = Support::int($item['questionId'] ?? 0);
+            if ($qid <= 0) continue;
+            $answer = (string) ($item['answer'] ?? '');
+            if (mb_strlen($answer) > 10000) throw new DomainException('单题答案过长。');
+            $answers[(string) $qid] = $answer;
+        }
+        Db::update('exam_attempts', ['answers_json' => Support::encodeJson($answers)], 'id = ?', [$attempt['id']]);
+        return $this->ok(['ok' => true]);
+    }
+
+    public function submit(string $id): Response
+    {
+        $member = $this->app->requireMember();
+        $attempt = $this->find('exam_attempts', (int) $id, '答卷不存在。');
+        $reg = $this->find('exam_registrations', (int) $attempt['registration_id'], '报名记录不存在。');
+        if ((int) $reg['member_id'] !== (int) $member['id']) throw new \Shuheng\ForbiddenException('只能提交本人答卷。');
+        if ($attempt['status'] !== 'InProgress') throw new DomainException('答卷已提交。');
+        $items = $this->app->request->input('answers', []);
+        $answers = Support::decodeJson($attempt['answers_json'] ?? '{}', []);
+        if (is_array($items)) foreach ($items as $item) {
+            $qid = Support::int($item['questionId'] ?? 0);
+            if ($qid > 0) $answers[(string) $qid] = (string) ($item['answer'] ?? '');
+        }
+        $session = $this->find('exam_sessions', (int) $reg['session_id'], '考场不存在。');
+        $paper = $this->find('exam_papers', (int) $session['paper_id'], '试卷不存在。');
+        $questions = Db::all('SELECT * FROM exam_questions WHERE paper_id = ?', [$paper['id']]);
+        $graded = ExamScoring::grade($questions, $answers);
+        $status = $graded['manualPending'] > 0 ? 'Submitted' : 'Graded';
+        $total = $graded['objectiveScore'];
+        $passed = $status === 'Graded' && $total >= (float) $paper['pass_score'];
+        Db::update('exam_attempts', [
+            'answers_json' => Support::encodeJson($answers), 'submitted_at' => Support::now(),
+            'objective_score' => $graded['objectiveScore'], 'total_score' => $total, 'passed' => $passed ? 1 : 0,
+            'status' => $status,
+        ], 'id = ?', [$attempt['id']]);
+        Db::update('exam_registrations', ['status' => 'Admitted'], 'id = ?', [$reg['id']]);
+        if ($status === 'Graded') $this->issueCertificateIfPassed($reg, $paper, $total);
+        $this->app->notify((int) $reg['member_id'], '答卷已提交', $status === 'Graded' ? '客观题已自动评阅。' : '简答题待人工评阅。', 'Exam', 'exam_attempt', (int) $attempt['id']);
+        return $this->ok(['objectiveScore' => $graded['objectiveScore'], 'pending' => $graded['manualPending'], 'status' => $status]);
+    }
+
+    public function grade(string $id): Response
+    {
+        $this->app->requireAdmin();
+        $attempt = $this->find('exam_attempts', (int) $id, '答卷不存在。');
+        if ($attempt['status'] !== 'Submitted') throw new DomainException('只有待评阅答卷可以评分。');
+        $reg = $this->find('exam_registrations', (int) $attempt['registration_id'], '报名记录不存在。');
+        $session = $this->find('exam_sessions', (int) $reg['session_id'], '考场不存在。');
+        $paper = $this->find('exam_papers', (int) $session['paper_id'], '试卷不存在。');
+        $essayMax = (float) Db::val("SELECT COALESCE(SUM(score),0) FROM exam_questions WHERE paper_id = ? AND section = 'Essay'", [$paper['id']]);
+        $subjective = Support::float($this->app->request->input('subjectiveScore', 0));
+        if ($subjective < 0 || $subjective > $essayMax) throw new DomainException('主观分应在 0 到 ' . $essayMax . ' 之间。');
+        $total = (float) $attempt['objective_score'] + $subjective;
+        $passed = $total >= (float) $paper['pass_score'];
+        Db::update('exam_attempts', [
+            'subjective_score' => $subjective, 'total_score' => $total, 'passed' => $passed ? 1 : 0,
+            'grader_id' => $this->app->member['id'], 'graded_at' => Support::now(), 'status' => 'Graded',
+            'remark' => Support::str($this->app->request->input('remark', '')),
+        ], 'id = ?', [$attempt['id']]);
+        if ($passed) $this->issueCertificateIfPassed($reg, $paper, $total);
+        $this->app->notify((int) $reg['member_id'], '考试成绩已发布', '总分 ' . $total . ($passed ? '，通过。' : '，未通过。'), 'Exam', 'exam_attempt', (int) $attempt['id']);
+        $this->app->audit('评阅答卷', 'exam', '答卷 ' . $attempt['id']);
+        return $this->ok(['totalScore' => $total, 'passed' => $passed]);
+    }
+
+    private function issueCertificateIfPassed(array $reg, array $paper, float $total): void
+    {
+        if (!$paper['certification_id'] || (int) $reg['level_rank'] <= 0) return;
+        $level = Db::one('SELECT * FROM certification_levels WHERE certification_id = ? AND rank = ?', [$paper['certification_id'], $reg['level_rank']]);
+        if (!$level) return;
+        if (Db::exists('certification_holders', "member_id = ? AND certification_id = ? AND level_id = ? AND status = 'Valid'", [$reg['member_id'], $paper['certification_id'], $level['id']])) return;
+        $cert = $this->find('certifications', (int) $paper['certification_id'], '认证项目不存在。');
+        $no = Sequence::next('CERT-' . $cert['code'], (int) date('Y'));
+        Db::insert('certification_holders', [
+            'certification_id' => $cert['id'], 'level_id' => $level['id'], 'member_id' => $reg['member_id'],
+            'certificate_no' => $no, 'issued_at' => Support::now(), 'expires_at' => Support::afterMonths((int) $level['valid_months']),
+            'status' => 'Valid', 'status_reason' => '', 'revoked_at' => '', 'created_at' => Support::now(),
+        ]);
+        $this->app->notify((int) $reg['member_id'], '证书已核发：' . $cert['name'], '证书编号 ' . $no, 'Certification', 'certification_holder', 0);
+    }
+}

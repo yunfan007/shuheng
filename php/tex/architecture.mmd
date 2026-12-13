@@ -1,0 +1,25 @@
+%%{init: {"theme":"base","themeVariables":{"primaryColor":"#eef4ff","primaryBorderColor":"#2f6fed","primaryTextColor":"#0b2545","lineColor":"#64748b","fontFamily":"Microsoft YaHei, Noto Sans CJK SC, sans-serif","fontSize":"16px"}}}%%
+flowchart LR
+    UI["Vue 3 + Bootstrap 5<br/>单页前端"]
+    WEB["public/index.php<br/>入口与静态回退"]
+    APP["App 内核<br/>路由 / 会话 / CSRF"]
+    CTRL["Controllers<br/>业务控制器 ×24"]
+    DOM["Domain / Auth<br/>规则与权限"]
+    DB[("SQLite")]
+    FS[("文件存储")]
+    GPG[("GnuPG")]
+
+    UI -->|"HTTP / JSON"| WEB
+    WEB --> APP
+    APP --> CTRL
+    CTRL --> DOM
+    DOM --> DB
+    CTRL --> FS
+    CTRL --> GPG
+
+    classDef client fill:#e8f1ff,stroke:#2f6fed,stroke-width:2px,color:#0b2545
+    classDef server fill:#f8fafc,stroke:#475569,stroke-width:2px,color:#0f172a
+    classDef data fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#064e3b
+    class UI client
+    class WEB,APP,CTRL,DOM server
+    class DB,FS,GPG data

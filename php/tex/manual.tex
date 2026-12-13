@@ -1,0 +1,613 @@
+% !TeX program = xelatex
+\documentclass[UTF8,a4paper,11pt]{ctexart}
+
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{hyperref}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+
+\definecolor{brand}{HTML}{1F3A5F}
+\definecolor{codebg}{HTML}{F5F7FA}
+\hypersetup{colorlinks=true,linkcolor=brand,urlcolor=brand,citecolor=brand}
+\titleformat{\section}{\Large\bfseries\color{brand}}{\thesection}{0.8em}{}
+\titleformat{\subsection}{\large\bfseries\color{brand}}{\thesubsection}{0.7em}{}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small 枢衡 · PHP 版}
+\fancyhead[R]{\small 使用、部署与实现手册}
+\fancyfoot[C]{\thepage}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  frame=single,
+  rulecolor=\color{gray!30},
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  extendedchars=false,
+  literate={中文}{{\songti 中文}}1
+}
+
+\title{\vspace{2cm}\textbf{\Huge 枢衡}\\[0.6em]
+\Large 协同治理与业务中台\\[0.4em]
+\large PHP 版使用、部署、编译与技术说明\\[0.4em]
+\large 版本 1.0.0}
+\author{枢衡项目组}
+\date{2026 年 12 月}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+枢衡是一套面向会员制组织的协同治理与业务中台。它把议事、选举、会员、机关、事项、工单、会议、文书、认证、考试、书籍号、护航任务、资金、纪律、审计与密钥证明收束到同一套身份、权限与审计体系之中。本手册说明 PHP 版的安装部署、前端构建、业务流程、接口约定、数据模型与运维要点，供开发者、部署者与管理者共同使用。
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\section{系统定位}
+
+枢衡不是单一功能的“后台管理系统”，而是一套可以承载组织章程落地运行的业务底座。它的设计目标有三条：
+
+\begin{enumerate}[leftmargin=2em]
+  \item \textbf{治理可执行}：把会议、表决、选举、提案、纪律与任免变成有状态、有权限、有记录的业务流程，而不是散落在文档里的制度条文。
+  \item \textbf{业务可扩展}：事项类型、表单 schema、审批链、编号规则、认证项目、考试题库均可配置，新增业务不必改动核心代码。
+  \item \textbf{证据可追溯}：关键动作写入审计日志，文书有版本与访问记录，资金有四级审批，选举有候选人得票与任职届次。
+\end{enumerate}
+
+系统以“会员—机关—职务—事项”为主干，普通会员、护航人员与机构成员共享同一账号体系，但只有机构成员可以进入机关任职；全体会员大会作为非常设的最高议事机关，以线上全员投票行使职权，不设入会申请入口。
+
+\section{功能版图}
+
+\begin{longtable}{p{3.2cm}p{11.2cm}}
+\toprule
+\textbf{模块} & \textbf{能力} \\
+\midrule
+身份与会籍 & 注册申请、审批链、登录、口令修改、TOTP 双因素、强制改密、停权/封禁/除名状态 \\
+会员与机关 & 会员档案、类别、机关树、职务任命与撤销、席位上限、特设机构保护 \\
+提案与表决 & 会员提案、全员/机关/职务范围投票、法定人数、简单多数/三分之二/一致、开票落地 \\
+选举与继承 & 常委会、审计席选举；会长/副会长继承候选、继承命令、撤销继承、任期与连任限制 \\
+会议 & 召集、签到、开会、闭会、发言、禁言、纪要、增量消息轮询 \\
+事项 & 类型管理、动态表单、审批链、办结、收费、票据、出证、归档、留言、附件、CSV 导出 \\
+工单 & 提交、受理、办理、解决、关闭、撤回、超时、处理记录 \\
+文书与印章 & 上传、版本、密级、可见范围、用印、归档、撤销、下载审计 \\
+认证与考试 & 认证项目/等级/科目、证书核发/换发/暂停/撤销/公开验真；试卷、题库、考场、报名、准考证、答卷、评分、补考 \\
+书籍号 & 语言/内容分类、号码编定、登记编印、作废、30 个工作日时限 \\
+护航任务 & 小单直接接单、中/大单报名派单、资质复核、开工、验收、争议、中止、退回 \\
+资金 & 申请、机关初审、工委会审议、工作局核准、拨付、撤回、金额大写、岗位分离 \\
+司法 & 立案、分级、受理、审判组织、公诉、送达、证据质证、听证、审判、公示、上诉/复核/再审、执行与异议、赦免 \\
+审计与设置 & 只读审计日志、分类检索、按保留期清理；系统参数与只读安装时间 \\
+OpenPGP & 公钥登记、私钥加密寄存、质询、分离签名、验签、机关公钥 \\
+\bottomrule
+\end{longtable}
+
+\section{技术架构}
+
+\subsection{总体结构}
+
+\begin{itemize}[leftmargin=2em]
+  \item 后端：PHP 8.2+，原生 PDO，无 Composer、无框架依赖。
+  \item 数据库：默认 SQLite（零配置、单文件、便于备份）；数据访问集中在 \texttt{Db} 类，可替换为 MySQL/PostgreSQL。
+  \item 前端：Vue 3 + Vue Router + Bootstrap 5 + Bootstrap Icons，Vite 构建。
+  \item 会话：PHP 原生会话，Cookie 名 \texttt{shuheng\_sid}；CSRF Cookie 名 \texttt{shuheng\_csrf}。
+  \item 加密：私钥寄存使用 AES-256-GCM，主密钥来自 \texttt{SHUHENG\_KEY} 或 \texttt{storage/app.key}。
+  \item 外部工具：GnuPG 2.x，用于 OpenPGP 公钥解析、分离签名与验签。
+\end{itemize}
+
+\subsection{请求生命周期}
+
+\begin{enumerate}[leftmargin=2em]
+  \item Web 服务器把非静态请求重写到 \texttt{public/index.php}。
+  \item \texttt{app/bootstrap.php} 初始化常量、时区、错误日志、自动加载与数据库连接；首次运行自动建库并写入种子。
+  \item \texttt{App::handle()} 启动会话、加载当前会员、生成/校验 CSRF、执行访问状态过滤。
+  \item \texttt{/api} 请求进入路由表；控制器返回 \texttt{Response}，统一转为 camelCase JSON。
+  \item 非 \texttt{/api} 请求优先返回 \texttt{public} 下的静态文件；找不到文件时回退到 \texttt{index.html}，由 Vue Router 接管。
+  \item 领域异常映射为 400/401/403/404，未捕获异常写入 \texttt{storage/logs/app.log} 并返回 500。
+\end{enumerate}
+
+\subsection{目录结构}
+
+\begin{lstlisting}
+php/
+├─ app/                 后端应用
+│  ├─ bootstrap.php     启动、常量、自动加载、建库
+│  ├─ Http.php          请求/响应/会话/CSRF/路由/异常
+│  ├─ Database.php      PDO 封装与编号序列
+│  ├─ Support.php       日期、JSON、分页、TOTP、金额大写等
+│  ├─ Domain.php        枚举标签、机关规则、计票、表单校验
+│  ├─ Auth.php          会话身份与管辖范围
+│  ├─ ElectionService.php  选举结果落地
+│  ├─ ProposalService.php  提案表决落地
+│  ├─ routes.php        路由表
+│  └─ Controllers/      24 个业务控制器
+├─ database/
+│  ├─ schema.sql        建表脚本
+│  └─ seed.php          种子数据
+├─ public/              Web 根目录
+│  ├─ index.php         入口
+│  ├─ router.php        PHP 内置服务器路由
+│  ├─ .htaccess         Apache 重写
+│  ├─ index.html        Vue 构建产物
+│  └─ assets/           JS/CSS/字体
+├─ frontend/            Vue 源码与 Vite 配置
+├─ storage/             数据库、上传、日志、临时钥匙环
+├─ tex/                本手册与文档源码
+├─ LICENSE.md           许可证（原样保留）
+└─ README.md            项目说明
+\end{lstlisting}
+
+\section{环境准备}
+
+\subsection{必需组件}
+
+\begin{longtable}{p{3.6cm}p{4cm}p{8cm}}
+\toprule
+\textbf{组件} & \textbf{建议版本} & \textbf{说明} \\
+\midrule
+PHP & 8.2 及以上 & 需要 \texttt{pdo\_sqlite}、\texttt{sqlite3}、\texttt{mbstring}、\texttt{openssl}、\texttt{fileinfo}、\texttt{curl}、\texttt{zip}、\texttt{sodium} \\
+Web 服务器 & Apache 2.4 / Nginx 1.24 & 也可用 PHP 内置服务器做本机试运行 \\
+Node.js & 20 及以上 & 仅构建前端时需要 \\
+npm & 10 及以上 & 安装 Vue/Vite 依赖 \\
+GnuPG & 2.4 及以上 & 仅 OpenPGP 功能需要，需在 PATH 中或配置 \texttt{SHUHENG\_GPG} \\
+\bottomrule
+\end{longtable}
+
+\subsection{目录权限}
+
+Web 进程必须对以下目录有写权限：
+
+\begin{itemize}[leftmargin=2em]
+  \item \texttt{storage/}：SQLite 数据库、日志、临时目录；
+  \item \texttt{storage/uploads/}：文书与事项附件；
+  \item \texttt{storage/logs/}：错误日志。
+\end{itemize}
+
+Linux 示例：
+
+\begin{lstlisting}[language=bash]
+chown -R www-data:www-data storage
+chmod -R 775 storage
+find storage -type d -exec chmod 2775 {} \;
+\end{lstlisting}
+
+\texttt{storage} 必须放在 Web 根目录之外；本项目的 Web 根目录是 \texttt{public/}，因此 \texttt{storage/} 天然不可直接访问。
+
+\section{安装与初始化}
+
+\subsection{首次启动}
+
+把项目放入站点目录，将 Web 根指向 \texttt{public/}。首次访问任意页面或任意 \texttt{/api} 接口时，系统会：
+
+\begin{enumerate}[leftmargin=2em]
+  \item 创建 \texttt{storage}、\texttt{storage/uploads}、\texttt{storage/logs}；
+  \item 若数据库不存在，执行 \texttt{database/schema.sql} 并调用 \texttt{database/seed.php}；
+  \item 写入 10 个演示账号、12 个机关、24 个事项类型与基础设置。
+\end{enumerate}
+
+生产环境建议在部署阶段显式执行一次初始化，确认无错误后再开放访问：
+
+\begin{lstlisting}[language=bash]
+php -r "require 'app/bootstrap.php'; echo Shuheng\Db::val('SELECT COUNT(*) FROM members');"
+\end{lstlisting}
+
+\subsection{主密钥}
+
+私钥寄存依赖 32 字节主密钥。优先级：
+
+\begin{enumerate}[leftmargin=2em]
+  \item 环境变量 \texttt{SHUHENG\_KEY}（Base64 编码的 32 字节）；
+  \item \texttt{storage/app.key}（首次运行自动生成）。
+\end{enumerate}
+
+生产环境应显式配置环境变量，并妥善备份；主密钥丢失后，已寄存私钥无法解密。
+
+\begin{lstlisting}[language=bash]
+export SHUHENG_KEY="$(openssl rand -base64 32)"
+\end{lstlisting}
+
+\subsection{GnuPG 配置}
+
+若 \texttt{gpg} 不在 Web 进程的 PATH 中，设置：
+
+\begin{lstlisting}[language=bash]
+export SHUHENG_GPG=/usr/bin/gpg
+\end{lstlisting}
+
+Windows 示例：
+
+\begin{lstlisting}
+set SHUHENG_GPG=C:\Program Files\GnuPG\bin\gpg.exe
+\end{lstlisting}
+
+\section{前端构建}
+
+\subsection{开发模式}
+
+\begin{lstlisting}[language=bash]
+cd frontend
+npm install
+npm run dev
+\end{lstlisting}
+
+开发服务器默认监听 5173，并把 \texttt{/api} 代理到 \texttt{http://127.0.0.1:8080}。如后端端口不同，修改 \texttt{frontend/vite.config.js} 的 proxy。
+
+\subsection{生产构建}
+
+\begin{lstlisting}[language=bash]
+cd frontend
+npm ci
+npm run build
+\end{lstlisting}
+
+构建产物直接写入 \texttt{public/}，包括 \texttt{index.html} 与 \texttt{assets/}。构建配置使用 \texttt{emptyOutDir: false}，不会删除 \texttt{public/index.php}、\texttt{router.php}、\texttt{.htaccess}。
+
+\section{部署配置}
+
+\subsection{Apache}
+
+虚拟主机示例：
+
+\begin{lstlisting}
+<VirtualHost *:443>
+    ServerName shuheng.example.org
+    DocumentRoot /var/www/shuheng/public
+
+    <Directory /var/www/shuheng/public>
+        AllowOverride All
+        Require all granted
+    </Directory>
+
+    SSLEngine on
+    SSLCertificateFile /etc/letsencrypt/live/shuheng.example.org/fullchain.pem
+    SSLCertificateKeyFile /etc/letsencrypt/live/shuheng.example.org/privkey.pem
+</VirtualHost>
+\end{lstlisting}
+
+\texttt{public/.htaccess} 已包含“文件/目录不存在则重写到 index.php”的规则。
+
+\subsection{Nginx + PHP-FPM}
+
+\begin{lstlisting}
+server {
+    listen 443 ssl http2;
+    server_name shuheng.example.org;
+    root /var/www/shuheng/public;
+    index index.php index.html;
+
+    location / {
+        try_files $uri $uri/ /index.php?$query_string;
+    }
+
+    location ~ \.php$ {
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_pass unix:/run/php/php8.2-fpm.sock;
+    }
+
+    location ~ /\.(?!well-known) { deny all; }
+    location ^~ /assets/ { expires 30d; add_header Cache-Control "public, immutable"; }
+}
+\end{lstlisting}
+
+\subsection{生产部署清单}
+
+更完整的 Nginx/Apache、PHP-FPM 环境变量传递、目录权限、备份恢复、升级回滚、监控与故障排查，见仓库内 \texttt{php/tex/DEPLOYMENT.md}。上线前至少确认：
+
+\begin{itemize}[leftmargin=2em]
+  \item Web 根只指向 \texttt{public/}，\texttt{storage/}、\texttt{app/}、\texttt{database/} 不可直接访问；
+  \item \texttt{SHUHENG\_KEY} 已通过环境变量或 Secret 注入并备份，不依赖自动生成的 \texttt{app.key}；
+  \item \texttt{storage/} 对 PHP-FPM 用户可写，\texttt{public/} 只读；
+  \item 前端已构建，登录、提案、表决、文书上传与审计日志各走一遍；
+  \item 数据库、上传目录与主密钥已有可验证的备份与恢复流程。
+\end{itemize}
+
+\subsection{本机试运行}
+
+不要求常驻服务时，可用一次性命令验证入口与路由：
+
+\begin{lstlisting}[language=bash]
+php -S 127.0.0.1:8080 -t public public/router.php
+\end{lstlisting}
+
+试运行完成后立即停止进程；生产环境请使用 Apache/Nginx + PHP-FPM。
+
+\section{账号与权限模型}
+
+\subsection{会员类别}
+
+\begin{longtable}{p{3cm}p{4cm}p{8cm}}
+\toprule
+\textbf{类别} & \textbf{是否入机关} & \textbf{说明} \\
+\midrule
+普通会员（Client） & 否 & 可提案、投票、发起事项、提交工单、参加考试与任务 \\
+护航人员（Escort） & 否 & 具备任务接单资格后可承接护航任务，不占机关席位 \\
+机构成员（Institutional） & 是 & 归属具体机关，可被任命职务、进入审批链 \\
+\bottomrule
+\end{longtable}
+
+普通会员与护航人员的 \texttt{org\_unit\_id} 为空；任命接口会拒绝非机构成员。会员类别改为机构成员时必须选择可入会的机关。
+
+\subsection{特设机构}
+
+\begin{longtable}{p{3.4cm}p{3cm}p{7.8cm}}
+\toprule
+\textbf{机关} & \textbf{席位} & \textbf{产生方式与限制} \\
+\midrule
+全体会员大会 & 全体会员 & 非常设，线上全员投票；不作为入会目标，不承办日常事项 \\
+大会常务机构 & 不超过 5 人 & 全员选举，任期 3 个月，最多连任 4 届；不得普通任命或普通免职 \\
+审计席 & 2 人 & 全员选举，任期 12 个月，最多连任 2 届 \\
+中央工作局 & 固定 2 人 & 会长、副会长；继承制，不得增补、裁撤或普通任命 \\
+\bottomrule
+\end{longtable}
+
+特设机构受保护：名称、代码、性质、上级不可修改，不得停用；同一类型只允许存在一个。中央工作局的席位上限由系统固定为 2，任命接口会拒绝通过普通任命进入。
+
+\subsection{权限判定}
+
+\begin{itemize}[leftmargin=2em]
+  \item \texttt{requireMember()}：必须登录；
+  \item \texttt{requireAdmin()}：必须是 Active 状态且持有行政职务；
+  \item \texttt{requireFounder()}：必须是 Active 状态的会长；
+  \item \texttt{canManage()}：本人任职机关及其全部下级；会长为全域；停权/封禁/待审批一律无管辖权。
+\end{itemize}
+
+常委会成员属于监督/常务机构，不被视为日常行政管理员，不能借行政权限改写会员、机关与系统设置。
+
+\section{核心业务流程}
+
+\subsection{入会}
+
+注册时选择普通会员、护航人员或机构成员。机构成员必须选择可入会机关（大会、常委会、审计席、中央工作局不可直接进入）。申请进入中央工作委员会审批链；驳回时申请人标记为已删除，通过后转为 Active 并写入机关归属。
+
+\subsection{提案与全员表决}
+
+任何会员可提出提案。提案人可自行把本人提案交付表决，无须机关批准；管理员可对任意提案发起表决。表决范围支持全体会员、指定机关、机关树、指定职务。开票时先校验法定人数，再按门槛计算；通过后由 \texttt{ProposalService} 落地处分、罢免或其他效果。已付诸表决的提案，管理员不得绕过开票直接“通过”。
+
+\subsection{选举与继承}
+
+选举分三类：
+
+\begin{enumerate}[leftmargin=2em]
+  \item 常委会：固定 5 席，任期 3 个月，最多连任 4 届；
+  \item 审计席：固定 2 席，任期 12 个月，最多连任 2 届；
+  \item 会长/副会长继承：原任者指定不少于 3 名候选人，全员投票选出继承人，原任者发出继承命令后生效；原任者可随时撤销，撤销后复职。
+\end{enumerate}
+
+候选人须在册、入会满六个月、近六个月无停权或除名处分。选举结果写入任职记录，原同职任职转为历史记录，保留届次以便审计。
+
+\subsection{事项引擎}
+
+事项类型定义表单 schema、编号前缀、办理时限、审批模式、费用、证书前缀与附件要求。提交事项时：
+
+\begin{enumerate}[leftmargin=2em]
+  \item 校验表单必填项与字段类型；
+  \item 生成业务编号与工作日截止时间；
+  \item 按目标机关向上构建审批链，跳过大会与常委会；
+  \item 首环通知机关管理员；审批逐环推进，全部通过后状态变为 Approved；
+  \item 可登记收费、票据、证书编号；办结后归档并生成档号。
+\end{enumerate}
+
+大会与常委会不承办日常事项；涉及大会的议案应走提案与全员表决。
+
+\subsection{资金四级审批}
+
+资金申请依次经过：机关初审 → 工委会审议 → 工作局核准 → 拨付。四个环节均校验状态与岗位分离：申请人不得审批或付款；付款仅限工作局或管理员。金额同时保存数字与大写。
+
+\subsection{司法程序}
+
+案件来源包括检举、自诉、公诉。立案后先作初步审查，按可能判处之处罚确定简单、一般或者复杂程序：警告、五十元以下罚款、五日以下停权为简单程序；五日以上停权、五十元以上罚款、没收、开除缓期执行为一般程序；开除立即执行或者没收个人所得为复杂程序。程序级别只能上调，不得降级。
+
+审判组织随级别配置：简单程序一人独任或者三人合议；一般程序一至三人；复杂程序三人审判小组，并另设五人或者七人会员裁决团。一人独任以一人同意为通过，二人合议须全票，三人合议须三分之二；复杂程序还须裁决团过半数同意。
+
+完整流程为立案 → 受理 → 组成审判组织 → 公诉与送达 → 证据与质证 → 听证 → 审判 → 公示 → 上诉/复核/再审 → 执行 → 结案。检举人、被诉人、调查人与审判组织成员不得重合；审判开始后不得更换审判组织；已回避成员须重新组成审判组织。审判书公示后二十四小时内未明确拒绝上诉的，系统自动登记上诉；申诉期限为决定送达后十五日。执行阶段支持罚款、停权、开除、没收、不受欢迎名单与保证书；执行异议成立时纠正执行并恢复会员状态；赦免由中央工作局作出，会长与副会长不适用。
+
+\subsection{护航任务}
+
+小单可直接接单；中单、大单需报名后由发布人派单。接单、派单、开工均二次复核资质与押金状态。状态链为 Open → Assigned → InProgress → Submitted → Accepted；可中止、退回、提出争议。
+
+\section{接口约定}
+
+\subsection{路径与方法}
+
+所有业务接口以 \texttt{/api} 为前缀，使用标准 HTTP 方法：
+
+\begin{itemize}[leftmargin=2em]
+  \item GET：查询与列表；
+  \item POST：创建与动作；
+  \item PUT：整体更新；
+  \item DELETE：撤销/删除。
+\end{itemize}
+
+列表接口统一返回：
+
+\begin{lstlisting}
+{
+  "items": [],
+  "total": 0,
+  "page": 1,
+  "pageSize": 20,
+  "pages": 0
+}
+\end{lstlisting}
+
+\subsection{认证与 CSRF}
+
+登录成功后服务端设置 \texttt{shuheng\_sid} 会话 Cookie 与 \texttt{shuheng\_csrf} CSRF Cookie。所有非 GET 请求必须带 \texttt{X-CSRF} 请求头，值与 CSRF Cookie 一致。未登录返回 401；权限不足返回 403；业务规则错误返回 400；对象不存在返回 404。
+
+\subsection{错误格式}
+
+\begin{lstlisting}
+{
+  "type": "about:blank",
+  "title": "无权办理",
+  "status": 403,
+  "detail": "具体原因"
+}
+\end{lstlisting}
+
+前端统一读取 \texttt{detail} 展示，不直接拼接后端异常类名。
+
+\section{数据模型}
+
+\subsection{主要数据表}
+
+\begin{longtable}{p{4.2cm}p{10.2cm}}
+\toprule
+\textbf{表} & \textbf{用途} \\
+\midrule
+members & 会员账号、类别、状态、机关归属、口令哈希、TOTP \\
+roles / appointments & 职务定义与任职记录（含任期、届次、撤销时间） \\
+org\_units & 机关树、类型、席位策略、选举方式、任期限制 \\
+membership\_applications / approval\_steps & 入会申请与审批链 \\
+proposals / votes / vote\_options / vote\_ballots & 提案、表决、选项与选票 \\
+elections / election\_candidates & 选举、候选人、得票与结果 \\
+meetings / meeting\_participants / meeting\_messages & 会议、签到、发言 \\
+matter\_types / matters / matter\_steps / matter\_events & 事项类型、事项、审批环与事件 \\
+tickets / ticket\_updates & 工单与处理记录 \\
+documents / document\_stamps / document\_access\_logs & 文书、用印、访问审计 \\
+certifications / certification\_holders & 认证项目与持证人 \\
+exam\_papers / exam\_questions / exam\_sessions / exam\_registrations / exam\_attempts & 考试全流程 \\
+book\_numbers / book\_number\_codes & 书籍号与分类代码 \\
+qualifications / escort\_tasks / task\_events & 资质、护航任务与事件 \\
+funding\_requests & 资金申请与四级审批意见 \\
+discipline\_cases / judicial\_case\_meta / judicial\_appeals & 司法案件、程序元数据、上诉与再审 \\
+gpg\_keys / challenges & OpenPGP 密钥与质询 \\
+audit\_logs / notifications / settings / sequences & 审计、通知、设置、编号序列 \\
+\bottomrule
+\end{longtable}
+
+\subsection{状态与标签}
+
+业务状态在数据库中使用英文枚举，前端展示通过 \texttt{Labels} 映射为中文。新增状态时必须同时补充 \texttt{Labels}，否则前端会显示原始英文。
+
+\subsection{编号规则}
+
+\begin{itemize}[leftmargin=2em]
+  \item 事项：\texttt{<前缀>-<年>-<四位流水>}，流水按前缀与年度递增；
+  \item 书籍号：\texttt{<语言1位><内容2位>-<年份2位><流水3位>}，例如 \texttt{915-26001}；
+  \item 证书：\texttt{CERT-<项目代码>-<年>-<四位流水>}。
+\end{itemize}
+
+编号由 \texttt{sequences} 表在事务中分配，避免并发重号。
+
+\section{运维}
+
+\subsection{备份}
+
+SQLite 备份只需复制数据库文件；建议在低峰期执行：
+
+\begin{lstlisting}[language=bash]
+sqlite3 storage/shuheng.db ".backup 'storage/backup-$(date +%F).db'"
+\end{lstlisting}
+
+同时备份 \texttt{storage/uploads} 与 \texttt{storage/app.key}。恢复时停止写入，替换数据库与上传目录，确认权限后重启 PHP-FPM。
+
+\subsection{日志}
+
+\begin{itemize}[leftmargin=2em]
+  \item \texttt{storage/logs/app.log}：未捕获异常堆栈；
+  \item \texttt{storage/logs/php-error.log}：PHP 致命错误；
+  \item 审计日志：数据库 \texttt{audit\_logs}，只读，按保留期清理。
+\end{itemize}
+
+\subsection{安全建议}
+
+\begin{enumerate}[leftmargin=2em]
+  \item 全站 HTTPS；会话 Cookie 已设置 HttpOnly 与 SameSite=Lax；
+  \item 生产环境设置 \texttt{SHUHENG\_KEY}，不要依赖自动生成文件；
+  \item Web 根只指向 \texttt{public/}，禁止访问 \texttt{storage/}、\texttt{app/}、\texttt{database/}；
+  \item 定期轮换管理员口令，开启 TOTP；
+  \item 限制上传目录执行权限；
+  \item 审计日志保留期不少于 6 个月；
+  \item 备份文件加密保存，避免泄露会员数据与私钥密文。
+\end{enumerate}
+
+\section{扩展开发}
+
+\subsection{新增业务模块}
+
+\begin{enumerate}[leftmargin=2em]
+  \item 在 \texttt{database/schema.sql} 增加表；
+  \item 在 \texttt{app/Controllers} 新增控制器，继承 \texttt{Controller}；
+  \item 在 \texttt{app/routes.php} 注册路由，静态段放在 \texttt{\{id\}} 之前；
+  \item 在 \texttt{Labels} 补充状态中文；
+  \item 在前端 \texttt{src/views} 增加页面并在 \texttt{router.js} 注册；
+  \item 补充访问控制、状态迁移与审计记录。
+\end{enumerate}
+
+\subsection{替换数据库}
+
+\texttt{Db} 类集中了 \texttt{pdo()}、\texttt{run()}、\texttt{one()}、\texttt{all()}、\texttt{val()}、\texttt{insert()}、\texttt{update()}、\texttt{delete()}。替换 MySQL 时：
+
+\begin{itemize}[leftmargin=2em]
+  \item 修改 DSN 与用户名口令；
+  \item 把 SQLite 的 \texttt{AUTOINCREMENT}、\texttt{TEXT} 日期与布尔整数改为 MySQL 对应类型；
+  \item 保留列名引号逻辑（\texttt{order} 等保留字）；
+  \item 重新执行 schema 与 seed，核对核心流程与审计记录。
+\end{itemize}
+
+\subsection{新增事项类型}
+
+在“事项类型”页面配置表单 schema、编号前缀、审批模式、费用与证书前缀即可，不需要改代码。审批模式支持：
+
+\begin{itemize}[leftmargin=2em]
+  \item Auto：提交即批准；
+  \item TargetChain：从目标机关向上逐级审批；
+  \item ApproverRole：指定职务审批。
+\end{itemize}
+
+\section{常见问题}
+
+\begin{longtable}{p{5cm}p{10cm}}
+\toprule
+\textbf{现象} & \textbf{处理} \\
+\midrule
+页面显示“前端尚未构建” & 在 \texttt{frontend} 执行 \texttt{npm ci \&\& npm run build} \\
+接口返回 401 & 会话过期或未登录；重新登录，确认 Cookie 未被浏览器拦截 \\
+写请求返回“安全令牌缺失” & 确认 \texttt{shuheng\_csrf} Cookie 与 \texttt{X-CSRF} 头一致，刷新页面 \\
+首次访问 500 & 检查 \texttt{storage} 权限与 PHP 扩展；查看 \texttt{storage/logs/php-error.log} \\
+GPG 功能报“无法启动 GnuPG” & 安装 GnuPG，设置 \texttt{SHUHENG\_GPG} 为绝对路径 \\
+私钥无法解密 & 主密钥变更或丢失；恢复原 \texttt{SHUHENG\_KEY} 或 \texttt{storage/app.key} \\
+编号重复 & 检查 \texttt{sequences} 表是否存在对应 scope；不要手工写业务表绕过序列 \\
+选举候选人不足 & 候选人须在册满六个月且无近六个月停权/除名记录 \\
+\bottomrule
+\end{longtable}
+
+\section{附：演示账号}
+
+种子数据包含以下账号，初始口令均为 \texttt{Dfrisc@2026!}，首次登录后应强制修改：
+
+\begin{longtable}{p{3cm}p{4cm}p{7cm}}
+\toprule
+\textbf{账号} & \textbf{角色} & \textbf{用途} \\
+\midrule
+founder & 会长 & 全域管理、继承、特设机构 \\
+vice & 副会长 & 工作局事务 \\
+bureau & 工作局秘书 & 办公室事务 \\
+judge & 工委会委员 & 纪律与审批 \\
+secretary & 秘书处秘书 & 文书、书籍号 \\
+arts & 文工团 & 文艺事务 \\
+tech & 科工团 & 技术、考试 \\
+auditor & 审计员 & 审计查看 \\
+member & 普通会员 & 普通业务流程 \\
+escort & 护航人员 & 任务接单 \\
+\bottomrule
+\end{longtable}
+
+\vspace{1em}
+\noindent\textbf{许可}：本项目采用 \texttt{LICENSE.md} 所载许可协议，原文未作改写。使用、分发与修改前请完整阅读该文件。
+
+\end{document}
+
+
+
+
