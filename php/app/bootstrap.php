@@ -8,6 +8,7 @@ define('SHUHENG_ROOT', dirname(__DIR__));
 define('SHUHENG_STORAGE', getenv('SHUHENG_STORAGE') ?: SHUHENG_ROOT . '/storage');
 define('SHUHENG_UPLOAD', SHUHENG_STORAGE . '/uploads');
 define('SHUHENG_PRODUCT', '枢衡');
+define('SHUHENG_VERSION', '1.0.0');
 
 date_default_timezone_set('Asia/Shanghai');
 mb_internal_encoding('UTF-8');

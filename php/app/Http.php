@@ -125,7 +125,7 @@ final class Response
         return $this;
     }
 
-    public function send(): void
+    public function send(bool $sendBody = true): void
     {
         if (!headers_sent()) {
             http_response_code($this->status);
@@ -145,6 +145,8 @@ final class Response
                 ]);
             }
         }
+        // HEAD 只返回与 GET 相同的响应头，不应发送响应体。
+        if (!$sendBody) return;
         if (is_array($this->body)) {
             echo json_encode(Support::camelize($this->body), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         } elseif (is_string($this->body) && isset($this->headers['Content-Disposition'])) {
@@ -204,12 +206,15 @@ final class App
 
     public function run(): void
     {
-        $this->handle()->send();
+        $this->handle()->send($this->request->method !== 'HEAD');
     }
 
     private function startSession(): void
     {
         if (session_status() === PHP_SESSION_ACTIVE) return;
+        // 只接受应用生成的会话 ID，避免攻击者把自有 ID 塞进 Cookie 造成会话固定。
+        ini_set('session.use_strict_mode', '1');
+        ini_set('session.use_only_cookies', '1');
         $sid = $this->request->cookies['shuheng_sid'] ?? '';
         // 没有有效会话 Cookie 时必须显式创建全新 SID，不能依赖 session_id('')；
         // 某些 SAPI 下空值不会清掉残留 ID，会把上一个访客的会话错误地交给新访客。
@@ -267,9 +272,11 @@ final class App
         $path = '/' . trim(substr($path, 4), '/');
         if ($path === '/') $path = '/';
         $routes = require SHUHENG_ROOT . '/app/routes.php';
+        // HEAD 按 GET 路由匹配，响应体在 send() 阶段统一丢弃。
+        $requestMethod = $this->request->method === 'HEAD' ? 'GET' : $this->request->method;
         foreach ($routes as $route) {
             [$method, $pattern, $handler] = $route;
-            if ($method !== '*' && $method !== $this->request->method) continue;
+            if ($method !== '*' && $method !== $requestMethod) continue;
             $regex = '#^' . preg_replace('#\{[a-zA-Z_]+\}#', '([^/]+)', $pattern) . '$#';
             if (!preg_match($regex, $path, $matches)) continue;
             array_shift($matches);
@@ -285,12 +292,17 @@ final class App
     private function withSecurityCookies(Response $response): Response
     {
         if ($this->csrf) $response->cookie('shuheng_csrf', $this->csrf, time() + 7 * 86400, false);
-        if (session_status() === PHP_SESSION_ACTIVE) {
-            $response->cookie('shuheng_sid', session_id(), 0, true);
-        }
+        // 会话 Cookie 由 session_start() 按 session_set_cookie_params() 统一下发，
+        // 这里不再重复 setcookie，避免同一响应出现两条 shuheng_sid。
+        return $this->withSecurityHeaders($response);
+    }
+
+    private function withSecurityHeaders(Response $response): Response
+    {
         $response->header('X-Content-Type-Options', 'nosniff');
         $response->header('X-Frame-Options', 'SAMEORIGIN');
         $response->header('Referrer-Policy', 'same-origin');
+        $response->header('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
         return $response;
     }
 
@@ -304,14 +316,42 @@ final class App
     private function serveStatic(string $path): Response
     {
         $public = SHUHENG_ROOT . '/public';
+        $root = realpath($public);
         $candidate = realpath($public . $path);
-        if ($candidate && str_starts_with($candidate, realpath($public)) && is_file($candidate)) {
+        // 必须带目录分隔符比较，否则 /public 与同级的 /public-backup 会被误判为同一目录。
+        if ($candidate && $root && str_starts_with($candidate, $root . DIRECTORY_SEPARATOR) && is_file($candidate)) {
             $mime = Support::detectMime($candidate);
-            $response = new Response(200, file_get_contents($candidate), ['Content-Type' => $mime]);
-            if (basename($candidate) === 'index.html') {
-                $response->header('Cache-Control', 'no-cache, no-store');
+            $mtime = (int) filemtime($candidate);
+            $size = (int) filesize($candidate);
+            $etag = '"' . sha1($mtime . '-' . $size) . '"';
+            $isHashedAsset = str_starts_with($path, '/assets/');
+            $cacheControl = $isHashedAsset
+                ? 'public, max-age=31536000, immutable'
+                : 'no-cache, no-store';
+
+            // 带哈希的静态资源可用 ETag 做条件请求；命中时直接 304，
+            // 既省流量，也避免每次回源都把整份 JS 读进内存。
+            if (trim($this->request->header('if-none-match')) === $etag) {
+                $notModified = new Response(304, '', [
+                    'ETag' => $etag,
+                    'Cache-Control' => $cacheControl,
+                ]);
+                return $this->withSecurityHeaders($notModified);
             }
-            return $this->withSecurityCookies($response);
+
+            $response = new Response(200, $this->request->method === 'HEAD' ? '' : file_get_contents($candidate), [
+                'Content-Type' => $mime,
+                'Content-Length' => (string) $size,
+                'ETag' => $etag,
+                'Last-Modified' => gmdate('D, d M Y H:i:s', $mtime) . ' GMT',
+                'Cache-Control' => $cacheControl,
+            ]);
+            // 静态资源不写会话 Cookie，避免 CDN/浏览器缓存被 Set-Cookie 破坏；
+            // 但 index.html 例外——首次访问必须落下 CSRF Cookie，后续写请求才能通过校验。
+            if (!$isHashedAsset && basename($candidate) === 'index.html') {
+                return $this->withSecurityCookies($response);
+            }
+            return $this->withSecurityHeaders($response);
         }
 
         $index = $public . '/index.html';

@@ -23,6 +23,7 @@ use Shuheng\Controllers\OrgUnitsController;
 use Shuheng\Controllers\ProposalsController;
 use Shuheng\Controllers\QualificationsController;
 use Shuheng\Controllers\SettingsController;
+use Shuheng\Controllers\SystemController;
 use Shuheng\Controllers\TasksController;
 use Shuheng\Controllers\TicketsController;
 use Shuheng\Controllers\VotesController;
@@ -31,6 +32,8 @@ use Shuheng\Controllers\VotesController;
  * 路由表。静态段必须排在 {id} 之前，避免 roles、types、mine 被当成编号。
  */
 return [
+    ['GET', '/health', [SystemController::class, 'health']],
+
     ['POST', '/auth/login', [AuthController::class, 'login']],
     ['POST', '/auth/logout', [AuthController::class, 'logout']],
     ['GET', '/auth/me', [AuthController::class, 'me']],
