@@ -4,8 +4,10 @@
 // 维护：修改此处规则时，请同步复核权限边界、状态迁移与审计记录。
 // ─────────────────────────────────────────────────────────────
 
+using System.IO.Compression;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.EntityFrameworkCore;
 using Shuheng.Api.Auth;
 using Shuheng.Api.Seed;
@@ -63,6 +65,14 @@ builder.Services.AddControllers(options =>
     });
 
 builder.Services.AddProblemDetails();
+builder.Services.AddResponseCompression(options =>
+{
+    // API 的 JSON 与前端静态资源都可能较大；同时启用 Brotli 与 Gzip，
+    // 由客户端 Accept-Encoding 协商。HTTPS 下也压缩，避免反向代理未压缩时白跑带宽。
+    options.EnableForHttps = true;
+    options.Providers.Add<BrotliCompressionProvider>();
+    options.Providers.Add<GzipCompressionProvider>();
+});
 builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(options =>
 {
     options.MultipartBodyLengthLimit = 52L * 1024 * 1024;
@@ -109,15 +119,33 @@ app.UseExceptionHandler(handler => handler.Run(async context =>
     });
 }));
 
+app.UseResponseCompression();
+
+// 基础安全响应头统一放在管线最前，API、静态资源和错误响应都覆盖。
+app.Use(async (context, next) =>
+{
+    var headers = context.Response.Headers;
+    headers["X-Content-Type-Options"] = "nosniff";
+    headers["X-Frame-Options"] = "SAMEORIGIN";
+    headers["Referrer-Policy"] = "same-origin";
+    headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()";
+    await next();
+});
+
 app.UseDefaultFiles();
 app.UseStaticFiles(new StaticFileOptions
 {
     OnPrepareResponse = context =>
     {
-        // 前端构建产物带哈希者长缓存；index.html 不缓存，避免升级后取到旧壳。
+        // 前端构建产物带内容哈希，可长期缓存；index.html 不缓存，避免升级后取到旧壳。
+        var path = context.Context.Request.Path.Value ?? string.Empty;
         if (context.File.Name.Equals("index.html", StringComparison.OrdinalIgnoreCase))
         {
             context.Context.Response.Headers.CacheControl = "no-cache, no-store";
+        }
+        else if (path.StartsWith("/assets/", StringComparison.OrdinalIgnoreCase))
+        {
+            context.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
         }
     }
 });
@@ -131,7 +159,7 @@ app.MapGet("/api/health", () => Results.Ok(new
 {
     status = "ok",
     product = "枢衡",
-    version = typeof(Program).Assembly.GetName().Version?.ToString() ?? "2.0.0",
+    version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.0.0",
     time = DateTimeOffset.UtcNow
 }));
 
@@ -154,6 +182,7 @@ app.MapFallback(async context =>
     }
 
     context.Response.ContentType = "text/html; charset=utf-8";
+    context.Response.Headers.CacheControl = "no-cache, no-store";
     await context.Response.SendFileAsync(index);
 });
 
