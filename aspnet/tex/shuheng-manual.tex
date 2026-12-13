@@ -1,0 +1,805 @@
+\documentclass[11pt,a4paper,UTF8]{ctexart}
+
+% ── 页面与字体 ────────────────────────────────────────────────
+\usepackage[margin=2.2cm,top=2.6cm,bottom=2.4cm]{geometry}
+\setlength{\headheight}{22pt}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{listings}
+\usepackage{amsmath}
+\usepackage{caption}
+\usepackage{lastpage}
+
+\definecolor{navy}{HTML}{1F4E79}
+\definecolor{gold}{HTML}{C9A227}
+\definecolor{ink}{HTML}{1B2430}
+\definecolor{mist}{HTML}{F2F5F9}
+\definecolor{teal}{HTML}{2E6E6A}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=navy,
+  urlcolor=teal,
+  citecolor=navy,
+  pdftitle={枢衡：使用、部署、编译与技术说明},
+  pdfauthor={枢衡项目},
+  pdfsubject={组织治理与协同平台},
+  pdfkeywords={枢衡, 组织治理, 议事, 事项引擎, ASP.NET Core, Vue}
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\color{navy}枢衡 · 组织治理与协同平台}
+\fancyhead[R]{\small\color{navy}手册 1.0.0}
+\fancyfoot[C]{\small\color{gray}\thepage\ / \pageref{LastPage}}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{gold}\leaders\hrule height \headrulewidth\hfill}}
+
+\titleformat{\section}{\Large\bfseries\color{navy}}{\thesection}{0.7em}{}
+\titleformat{\subsection}{\large\bfseries\color{ink}}{\thesubsection}{0.6em}{}
+\titleformat{\subsubsection}{\normalsize\bfseries\color{teal}}{\thesubsubsection}{0.5em}{}
+\setlength{\parskip}{0.5em}
+\setlength{\parindent}{2em}
+\renewcommand{\arraystretch}{1.28}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{mist},
+  frame=single,
+  rulecolor=\color{gold!60},
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  keywordstyle=\color{navy}\bfseries,
+  commentstyle=\color{teal},
+  stringstyle=\color{teal},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=8pt,
+  xleftmargin=1.2em
+}
+
+\newcommand{\code}[1]{\texttt{\small\detokenize{#1}}}
+\newcommand{\kw}[1]{\textbf{\color{navy}#1}}
+\newcommand{\notice}[1]{%
+  \begin{center}
+  \fcolorbox{gold}{gold!8}{%
+    \begin{minipage}{0.94\linewidth}
+    \small #1
+    \end{minipage}}
+  \end{center}}
+
+\begin{document}
+
+% ── 封面 ─────────────────────────────────────────────────────
+\begin{titlepage}
+\pagecolor{navy}
+\color{white}
+\vspace*{2.2cm}
+{\color{gold}\rule{\linewidth}{1.2pt}}\\[0.8cm]
+{\fontsize{44}{52}\selectfont\bfseries 枢衡}\\[0.35cm]
+{\fontsize{20}{28}\selectfont 组织治理与协同平台}\\[0.2cm]
+{\large Organization Governance \& Collaboration Platform}\\[1.2cm]
+{\color{gold}\rule{0.45\linewidth}{0.8pt}}\\[1.0cm]
+{\Large 使用 · 部署 · 编译 · 技术说明}\\[0.5cm]
+{\large 版本 1.0.0}\\[3.2cm]
+\begin{flushleft}
+\small
+让组织运行有章可循，也有迹可循。\\
+把制度要求变成可执行流程，而不是把制度文本搬进数据库。
+\end{flushleft}
+\vfill
+{\small 枢衡项目 · \today}
+\end{titlepage}
+\pagecolor{white}
+
+% ── 目录 ─────────────────────────────────────────────────────
+\pagenumbering{roman}
+\tableofcontents
+\clearpage
+\pagenumbering{arabic}
+
+% ── 1 ───────────────────────────────────────────────────────
+\section{平台定位}
+
+\subsection{它解决什么问题}
+
+组织运行中真正耗时的，往往不是“填一张表”，而是围绕一张表发生的全部动作：谁有权提出、按什么顺序审批、是否需要表决、是否收费、如何出证、最终如何归档。把这些动作拆散到邮件、聊天、表格和共享盘里，流程就会失去边界，责任也会失去痕迹。
+
+枢衡把这类重复结构收敛为三层能力：
+
+\begin{enumerate}[leftmargin=2em]
+  \item \kw{可配置的事务引擎}：用表单定义字段，用审批方式定义路径，用时限、收费、出证和归档规则定义结果。新增一类事务，通常只需要在管理端配置，不必新增数据表或控制器。
+  \item \kw{带规则的状态机}：表决、选举、继承、除名、考试、资金、纪律等流程，对前置状态、操作者身份、管辖范围和终态冻结都有明确约束。
+  \item \kw{可追溯的治理档案}：提出、审批、表决、用印、收费、办结、归档共享同一条时间线，关键动作写入审计日志。
+\end{enumerate}
+
+\subsection{设计边界}
+
+枢衡\textbf{不预置任何组织的制度全文}。制度文本由使用者在“制度库”中上传，条文可检索、可引用；平台负责的是让制度规定的\textbf{事情}能够办理，而不是把法规原文复制进数据库。
+
+同样，平台不把组织名称、机关结构、职务名称写死在代码里。机关、席位、职务、管辖范围、事项类型都是数据，因而可以服务不同规模、不同结构的组织。
+
+\notice{\textbf{一句话理解：}枢衡不是“表单收集器”，而是把“提出—审议—决定—执行—归档”做成可配置、可授权、可追溯的治理基础设施。}
+
+\subsection{能力全景}
+
+\begin{longtable}{>{\bfseries}p{3.2cm}p{11.6cm}}
+\toprule
+能力域 & 主要内容 \\
+\midrule
+\endhead
+机关与席位 & 机关树、机关类型、固定/上限席位、选举/继承/任命产生方式、任期、连任上限、职务白名单 \\
+会员与会籍 & 普通会员、护航人员、机构成员；入会审批、停权、封禁、除名、申诉、动态口令 \\
+议事 & 全员/机关/机关树/职务范围表决；过半、三分之二、全体一致；法定人数、实名/匿名、自动开票 \\
+提案与选举 & 修正案、创制、罢免、处分、预算等提案；常委会、审计席等选举；会长/副会长继承与撤销 \\
+事项中心 & 表单 schema、逐级/职务/自动审批、时限、收费、出证、归档、留言、附件、导出、类型复制 \\
+文书与印章 & 上传校验、版本、密级、可见范围、用印坐标、归档、撤销、下载、访问日志 \\
+协同 & 工单、会议、通知、会议纪要、禁言、逾期处理 \\
+业务模块 & 护航任务与资质、资金申请、司法程序、认证考试、书籍号、OpenPGP 密钥 \\
+系统 & 仪表盘、审计日志、系统设置、健康检查、种子数据 \\
+\bottomrule
+\end{longtable}
+
+% ── 2 ───────────────────────────────────────────────────────
+\section{快速开始}
+
+\subsection{运行环境}
+
+\begin{longtable}{>{\bfseries}p{3.4cm}p{5.2cm}p{5.8cm}}
+\toprule
+组件 & 最低要求 & 说明 \\
+\midrule
+\endhead
+.NET & .NET 9 Runtime（运行）或 SDK（编译） & 发布包为框架依赖，需安装对应运行时 \\
+Node.js & 20 LTS 及以上 & 仅从源码构建前端时需要 \\
+数据库 & SQLite（默认）或 MySQL 8.0 & SQLite 零配置，适合单机与中小规模 \\
+浏览器 & Chrome / Edge / Firefox 最近两个大版本 & 不支持 IE \\
+操作系统 & Windows 10/11、Windows Server、Linux x64、macOS & 发布包内含 Windows 启动宿主，其他平台可用 \code{dotnet Shuheng.Api.dll} \\
+\bottomrule
+\end{longtable}
+
+\subsection{直接运行发行版}
+
+从 GitHub Releases 下载最新压缩包，解压到任意目录。PowerShell 中执行：
+
+\begin{lstlisting}[language=bash]
+$env:SHUHENG_MASTER_KEY = "请替换为至少 32 字节的随机串"
+dotnet .\Shuheng.Api.dll --urls http://127.0.0.1:5080
+\end{lstlisting}
+
+Linux / macOS：
+
+\begin{lstlisting}[language=bash]
+export SHUHENG_MASTER_KEY="请替换为至少 32 字节的随机串"
+dotnet ./Shuheng.Api.dll --urls http://127.0.0.1:5080
+\end{lstlisting}
+
+浏览器打开 \url{http://127.0.0.1:5080}。首次启动会自动完成：
+
+\begin{enumerate}[leftmargin=2em]
+  \item 创建 \code{App_Data} 目录与 SQLite 数据库；
+  \item 创建上传目录；
+  \item 写入机关、职务、会员、制度、认证、事项类型等种子数据。
+\end{enumerate}
+
+\notice{\textbf{安全提示：}种子账号只用于初始化。首次登录后系统会强制修改初始口令；生产环境应设置 \code{Platform:SeedDemoData=false}，并在首次部署后清理演示数据与默认凭据。}
+
+\subsection{从源码运行}
+
+\begin{lstlisting}[language=bash]
+git clone https://github.com/yunfan007/shuheng.git
+cd shuheng/aspnet
+
+# 1. 构建前端，产物写入 Shuheng.Api/wwwroot
+cd src/Shuheng.Web
+npm ci
+npm run build
+cd ../..
+
+# 2. 设置主密钥并启动
+$env:SHUHENG_MASTER_KEY = "请替换为至少 32 字节的随机串"
+dotnet run --project src/Shuheng.Api --urls http://127.0.0.1:5080
+\end{lstlisting}
+
+前端开发模式可另开终端：
+
+\begin{lstlisting}[language=bash]
+cd src/Shuheng.Web
+npm run dev
+\end{lstlisting}
+
+Vite 开发服务器会把 \code{/api} 代理到后端；生产环境则由 ASP.NET Core 直接托管 \code{wwwroot}，同源部署，无需 CORS。
+
+\subsection{目录结构}
+
+\begin{lstlisting}[language=bash]
+.
+├─ Shuheng.sln
+├─ Directory.Build.props
+├─ src/
+│  ├─ Shuheng.Domain/           实体、枚举、领域规则
+│  ├─ Shuheng.Infrastructure/   EF Core、安全、平台服务
+│  ├─ Shuheng.Api/              Web API、认证、种子、静态站点
+│  └─ Shuheng.Web/              Vue 3 + Vite 前端源码
+├─ tex/
+│  ├─ shuheng-manual.tex   本手册源码
+│  └─ build-manual.ps1     手册编译脚本
+├─ LICENSE.md
+└─ README.md
+\end{lstlisting}
+
+% ── 3 ───────────────────────────────────────────────────────
+\section{使用说明}
+
+\subsection{机关、职务与管辖}
+
+机关是树状结构。每个机关可以设置上级机关、类型、排序、启停状态，以及席位策略：
+
+\begin{longtable}{>{\bfseries}p{3.6cm}p{11.2cm}}
+\toprule
+字段 & 说明 \\
+\midrule
+\endhead
+\code{SeatLimit} & 席位上限；为空表示不限制 \\
+\code{SeatPolicy} & \code{Fixed} 固定不可增减；\code{Max} 只设上限；\code{Unlimited} 不限制 \\
+\code{SelectionMode} & \code{Appointed} 任命、\code{Elected} 选举、\code{Succession} 继承、\code{ExOfficio} 当然 \\
+\code{TermMonths} & 一届任期月数；为空表示终身或未设任期 \\
+\code{MaxConsecutiveTerms} & 最多连续任职届数；为空表示不限制 \\
+\code{SeatRoleCodes} & 可占用席位的职务代码，逗号分隔；为空表示不限制职务 \\
+\bottomrule
+\end{longtable}
+
+管辖范围由“本人在任管理职务的机关 + 其全部下级机关”组成；会长视为全会范围。审批、工单受理、文书可见性、机关成员管理都使用同一套管辖判断，避免不同页面各写一套规则。
+
+\subsection{会员与会籍}
+
+会员分为三类：
+
+\begin{itemize}[leftmargin=2em]
+  \item \kw{普通会员}：保留完整会员权利，不强制加入机关；
+  \item \kw{护航人员}：凭护航类资质接单，不强制加入机关；
+  \item \kw{机构成员}：在机关或工作团任职，入会时须选择目标机关。
+\end{itemize}
+
+入会申请由中央工作委员会审批。普通会员与护航人员不填写目标机关；机构成员批准后才把意向机关写入会员记录。会员类别只影响与组织的具体关系，不影响一人一票等基本权利。
+
+状态迁移包括：待审批、在册、停权、封禁、除名、注销。停权与封禁期间不能参会、主持、发言或办理受限业务；除名采用“先封禁、再全员表决”的两阶段程序，未通过则解封。
+
+\subsection{事项引擎}
+
+事项引擎是平台的核心。一个事项类型由以下配置组成：
+
+\begin{longtable}{>{\bfseries}p{3.4cm}p{11.4cm}}
+\toprule
+配置 & 作用 \\
+\midrule
+\endhead
+表单 schema & 定义字段类型、标题、必填、选项；提交时服务端按 schema 校验，前端不可绕过 \\
+审批方式 & \code{TargetChain} 目标机关逐级、\code{RoleCode} 指定职务、\code{Auto} 受理即办 \\
+时限 & 按工作日或自然日计算，逾期在列表与详情标记 \\
+收费 & 固定金额或免收；收费后生成票据号，申请人不得自收 \\
+出证 & 办结后按前缀生成证书/证明编号 \\
+归档 & 办结后可归档，生成年度归档号，保留历史 \\
+附件 & 可要求提交材料或允许补件，附件下载按参与人鉴权 \\
+\bottomrule
+\end{longtable}
+
+典型流程：
+
+\begin{enumerate}[leftmargin=2em]
+  \item 申请人在“事项中心”选择类型，填写表单并提交；
+  \item 平台按目标机关树生成审批链，逐环审批，前一环未通过不得越级；
+  \item 需要收费的，由办理机关登记收费并生成票据；
+  \item 办理机关填写办理结果，办结并出证；
+  \item 归档后进入历史库，保留表单快照、审批意见、附件和留言。
+\end{enumerate}
+
+\begin{center}
+\fcolorbox{navy}{mist}{%
+\begin{minipage}{0.92\linewidth}
+\small
+\textbf{新增一类事务的标准动作：}\\
+管理端 → 事项类型 → 新建/复制 → 设计表单 → 选择审批方式 → 设置时限、收费、出证前缀 → 启用。\\
+通常不需要改代码、建表或重新发布。
+\end{minipage}}
+\end{center}
+
+\subsection{提案与表决}
+
+提案类型包括修正案、创制、驳回、罢免、处分、对外合作、资质、预算和其他。提案可附依据、对象会员和拟施加的处分。
+
+付诸表决时需确定：
+
+\begin{itemize}[leftmargin=2em]
+  \item \kw{范围}：全体会员、指定机关、机关及其下级、指定职务；
+  \item \kw{门槛}：过半数、三分之二、全体一致；
+  \item \kw{法定人数}：未达到规定投票人数时表决无效；
+  \item \kw{匿名性}：实名表决记录投票人，匿名表决只累计票数；
+  \item \kw{截止时间}：到期自动开票。
+\end{itemize}
+
+计票规则：弃权计入投票率，但不计入有效票；过半数要求赞成多于反对；三分之二要求 \(3 \times \text{赞成} \ge 2 \times \text{有效票}\)；全体一致要求无反对且有赞成。表决通过后，提案状态与后续动作（处分、罢免、预算等）由服务端一次性回写。
+
+\subsection{选举与继承}
+
+选举适用于常委会、审计席以及其他由选举产生的机构。设立选举时可设置应选席位、任期和最多连任届数，但不得超过机关自身配置。候选人须满足会龄与无违规记录要求；多席按得票顺序当选，同票进入复选，法定人数不足则选举无效。
+
+会长、副会长采用\textbf{继承}而非普通选举：
+
+\begin{enumerate}[leftmargin=2em]
+  \item 原任者指定至少三名候选人；
+  \item 全体会员投票产生继承人；
+  \item 原任者发出继承命令，继承人正式就任；
+  \item 如需撤销，撤销继承后原任者复职，继承人保留候选资格。
+\end{enumerate}
+
+继承类席位不能通过普通任命设置，也不能通过普通免职出缺；这是为了防止绕过继承程序改变固定席位。
+
+\subsection{文书与印章}
+
+文书支持上传、版本、密级、可见范围和用印。关键约束：
+
+\begin{itemize}[leftmargin=2em]
+  \item 草稿不能直接生效，生效须走走用印；
+  \item 已生效文书的实质字段冻结，不能直接改写；
+  \item 用印限文书所属机关的管理员，记录印章名称、页码、坐标和操作人；
+  \item 归档后不再作为现行文书流通，但历史版本与用印记录保留；
+  \item 非管理员只能看到已公布或暂停施行的文书。
+\end{itemize}
+
+\subsection{工单与会议}
+
+工单用于会员向业务机关提出请求。状态机为：提交 → 受理 → 办理中 → 已答复 → 关闭；也可驳回、撤回或逾期。终态不能倒回，关闭后不再允许办理或撤回。
+
+会议支持召集、签到、发言、禁言、闭会和纪要。离开会议后不能继续发言；停权/封禁期间不能参会或主持；闭会后普通参会人不能再发消息。单次发言有长度上限，会议纪要由主持人保存。
+
+\subsection{护航任务与资质}
+
+任务分为小单、中单、大单：
+
+\begin{itemize}[leftmargin=2em]
+  \item 小单可直接接单；
+  \item 中单须先报名，由中央工作委员会或派单人确认后派单；
+  \item 大单同样须报名与确认，并按要求缴纳押金；
+  \item 接单与派单都会再次核对入会年限、违规记录和资质等级。
+\end{itemize}
+
+资质门槛：中单须入会满两个月且无违规记录；大单须入会满三个月且最近两个月无违规记录。资质申请、审核、接单、派单四个入口都会复核，避免只在单一环节拦截。
+
+\subsection{资金与司法}
+
+资金申请按“机关初审 → 工委会审议 → 工作局核准 → 付款”推进。申请人不得审批或支付自己的申请；付款前校验余额与重复付款；金额同时生成中文大写。
+
+司法模块按纲要的程序分级运行。立案时登记检举、自诉或者公诉，初步审查后确定简单、一般或者复杂程序：可能处警告、五十元以下罚款、五日以下停权者适用简单程序；可能处五日以上停权、五十元以上罚款、没收或者开除缓期执行者适用一般程序；可能处开除立即执行或者没收个人所得者适用复杂程序。程序级别只能上调，不能为了减轻审理负担而降级。
+
+审判组织与表决门槛随程序级别变化：简单程序一人独任或者三人合议，一般程序一至三人，复杂程序固定三人审判小组并另设五人或者七人会员裁决团。一人独任以一人同意为通过，二人合议须全票，三人合议须三分之二；复杂程序还须裁决团过半数同意，两层都通过才认定违规。
+
+案件流转为“立案 → 受理 → 组成审判组织 → 公诉/送达 → 证据与质证 → 听证 → 审判 → 公示 → 上诉/复核/再审 → 执行 → 结案”。检举人、被诉人、调查人与审判组织成员不得重合；审判开始后不得更换审判组织；已回避的成员须先重新组成审判组织才能继续。
+
+审判书公示后二十四小时内，受审会员可以明确拒绝上诉；未明确拒绝的，系统在下次读取案件时自动登记为上诉。申诉期限为决定送达后十五日。上诉、复核与再审由中央工作局审议，可以维持、撤销、变更、发回重审或者认定无违规。执行阶段支持罚款、停权、开除、没收、不受欢迎名单与保证书；执行异议由司法机关裁决，异议成立时纠正执行并恢复会员状态。赦免由中央工作局作出，会长与副会长不适用赦免。
+
+\subsection{认证、考试与书籍号}
+
+认证项目可设置级别、前置级别、考试科目和有效期。考试流程包括试卷/题库、考场、报名、准考证、在线答题、自动评分、人工评阅和证书核发。客观题评分规则：单选/判断按标准答案；多选错选不得分，漏选按比例给分；简答留人工评阅。
+
+书籍号采用固定长度编码：语种 + 内容分类 + 年度 + 流水。编定前校验代码表，按工作日计算时限；作废号码保留，不得复用。
+
+\subsection{系统管理}
+
+管理员可在“系统设置”中调整表决默认时长、除名表决时长、工单期限、日志留存月数、书籍号时限、补考间隔等参数。数字项有范围校验，修改写入审计日志。
+
+仪表盘汇总会员、待办、表决、工单、资金、任务等数量；统计口径与各业务列表一致，普通会员只看到与自己相关的数据。
+
+% ── 4 ───────────────────────────────────────────────────────
+\section{部署与运维}
+
+\subsection{配置项}
+
+\begin{longtable}{>{\raggedright\arraybackslash\bfseries}p{5.0cm}>{\raggedright\arraybackslash}p{4.0cm}>{\raggedright\arraybackslash}p{5.8cm}}
+\toprule
+配置键 & 环境变量 & 说明 \\
+\midrule
+\endhead
+\code{Security:MasterKey} & \code{SHUHENG_MASTER_KEY} & 敏感字段加密主密钥，至少 32 字节；生产必须设置 \\
+\code{Database:Provider} & \code{SHUHENG_DB_PROVIDER} & \code{Sqlite} 或 \code{MySql} \\
+\code{ConnectionStrings:Default} & \code{SHUHENG_CONNECTION} & 数据库连接串 \\
+\code{Platform:SeedDemoData} & \code{SHUHENG_SEED_DEMO} & 是否写入演示数据 \\
+\code{Platform:UploadRoot} & \code{SHUHENG_UPLOAD_ROOT} & 上传根目录 \\
+\code{Platform:PublicBaseUrl} & \code{SHUHENG_PUBLIC_BASE_URL} & 对外访问地址，用于通知与链接 \\
+\bottomrule
+\end{longtable}
+
+\notice{\textbf{主密钥不要入库、不要入仓、不要写进镜像。}丢失主密钥会导致已加密的 TOTP 秘钥和 GPG 私钥无法解密；泄露主密钥则等同于泄露这些敏感字段。}
+
+\subsection{Windows 部署}
+
+方式一：命令行运行。
+
+\begin{lstlisting}[language=bash]
+$env:SHUHENG_MASTER_KEY = "生产主密钥"
+$env:ASPNETCORE_URLS = "http://127.0.0.1:5080"
+dotnet .\Shuheng.Api.dll
+\end{lstlisting}
+
+方式二：IIS 反向代理。安装 ASP.NET Core Hosting Bundle，创建应用池（无托管代码），将发布目录设为站点根目录，绑定 HTTPS 证书。IIS 只负责反向代理与 TLS，应用仍由 \code{dotnet} 运行。
+
+方式三：Windows 服务。可使用 \code{sc.exe} 或 NSSM 将 \code{dotnet Shuheng.Api.dll} 注册为服务，设置工作目录为发布目录，并在服务环境中配置主密钥。
+
+\subsection{Linux 部署}
+
+\begin{lstlisting}[language=bash]
+sudo mkdir -p /opt/shuheng
+sudo cp -r ./publish/* /opt/shuheng/
+sudo useradd --system --home /opt/shuheng shuheng
+sudo chown -R shuheng:shuheng /opt/shuheng
+\end{lstlisting}
+
+systemd 单元示例：
+
+\begin{lstlisting}[language=bash]
+[Unit]
+Description=Shuheng Governance Platform
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/shuheng
+ExecStart=/usr/bin/dotnet /opt/shuheng/Shuheng.Api.dll
+Restart=always
+RestartSec=5
+Environment=ASPNETCORE_URLS=http://127.0.0.1:5080
+Environment=SHUHENG_MASTER_KEY=请替换为生产主密钥
+Environment=SHUHENG_DB_PROVIDER=Sqlite
+
+[Install]
+WantedBy=multi-user.target
+\end{lstlisting}
+
+Nginx 反向代理：
+
+\begin{lstlisting}[language=bash]
+server {
+    listen 443 ssl http2;
+    server_name governance.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/governance.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/governance.example.com/privkey.pem;
+
+    client_max_body_size 52m;
+
+    location / {
+        proxy_pass         http://127.0.0.1:5080;
+        proxy_http_version 1.1;
+        proxy_set_header   Host $host;
+        proxy_set_header   X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-Proto $scheme;
+    }
+}
+\end{lstlisting}
+
+生产环境应启用 HTTPS；应用的认证 Cookie 在非开发环境使用 \code{SecurePolicy=Always}，纯 HTTP 部署会导致浏览器不回传登录 Cookie。
+
+\subsection{MySQL}
+
+将 \code{Database:Provider} 改为 \code{MySql}，并提供连接串：
+
+\begin{lstlisting}[language=bash]
+Database__Provider=MySql
+ConnectionStrings__Default=Server=127.0.0.1;Port=3306;Database=shuheng;User=shuheng;Password=***;CharSet=utf8mb4;
+\end{lstlisting}
+
+数据库字符集须为 \code{utf8mb4}。平台未使用 SQLite 专有语法；高并发写入或超过约 50 人同时操作时建议切换 MySQL。
+
+\subsection{备份与恢复}
+
+需要备份的只有两类数据：
+
+\begin{enumerate}[leftmargin=2em]
+  \item 数据库文件（SQLite 的 \code{App_Data/shuheng.db}，或 MySQL 数据库）；
+  \item 上传目录（默认 \code{App_Data/uploads}）。
+\end{enumerate}
+
+SQLite 建议使用一致性备份：
+
+\begin{lstlisting}[language=bash]
+sqlite3 App_Data/shuheng.db "VACUUM INTO 'backup/sh-$(date +%F).db'"
+\end{lstlisting}
+
+恢复时停止应用，替换数据库文件与上传目录，确认主密钥未变，再启动。升级前必须备份；结构升级若涉及表变更，应按发布说明执行，不要直接覆盖生产库。
+
+\subsection{升级流程}
+
+\begin{enumerate}[leftmargin=2em]
+  \item 阅读 Release Notes 与手册变更；
+  \item 备份数据库和上传目录；
+  \item 停止应用；
+  \item 解压新版本到新目录，保留原 \code{App_Data} 与主密钥；
+  \item 启动并访问 \code{/api/health} 检查版本与状态；
+  \item 抽查登录、表决、事项、文书下载等关键路径；
+  \item 确认无误后再删除旧版本目录。
+\end{enumerate}
+
+\subsection{安全清单}
+
+\begin{itemize}[leftmargin=2em]
+  \item 设置强随机 \code{SHUHENG_MASTER_KEY}，并与备份分开保存；
+  \item 关闭演示数据，删除或禁用不需要的种子账号；
+  \item 全站 HTTPS，限制管理端来源 IP（如条件允许）；
+  \item 上传目录不在静态站点根下，禁止执行脚本；
+  \item 定期备份数据库与上传目录，验证可恢复；
+  \item 审计日志至少保留制度要求的期限；
+  \item 关注依赖安全公告，及时升级 .NET、Node 与 NuGet/npm 包。
+\end{itemize}
+
+% ── 5 ───────────────────────────────────────────────────────
+\section{编译与发布}
+
+\subsection{环境准备}
+
+\begin{longtable}{>{\bfseries}p{3.4cm}p{5.4cm}p{5.6cm}}
+\toprule
+工具 & 建议版本 & 用途 \\
+\midrule
+\endhead
+.NET SDK & 9.0 & 还原、构建、发布后端 \\
+Node.js & 20 LTS+ & 安装前端依赖、构建 Vue \\
+npm & 随 Node.js & 依赖管理与脚本 \\
+XeLaTeX & TeX Live / MiKTeX & 编译本手册 \\
+Git & 2.40+ & 版本管理 \\
+\bottomrule
+\end{longtable}
+
+\subsection{构建前端}
+
+\begin{lstlisting}[language=bash]
+cd src/Shuheng.Web
+npm ci
+npm run build
+\end{lstlisting}
+
+Vite 会把产物写入 \code{src/Shuheng.Api/wwwroot}。发布前确认该目录包含 \code{index.html} 与带哈希的 \code{assets}。
+
+\subsection{构建后端}
+
+\begin{lstlisting}[language=bash]
+dotnet restore Shuheng.sln
+dotnet build Shuheng.sln -c Release --nologo
+\end{lstlisting}
+
+项目目标框架为 \code{net9.0}，统一版本号在 \code{Directory.Build.props} 中维护。修改版本时同步更新：
+
+\begin{itemize}[leftmargin=2em]
+  \item \code{Directory.Build.props} 的 \code{<Version>}；
+  \item \code{src/Shuheng.Web/package.json} 与 \code{package-lock.json}；
+  \item 本手册封面与页眉；
+  \item Release 标签与发布说明。
+\end{itemize}
+
+\subsection{发布}
+
+框架依赖发布（体积小，要求目标机安装 .NET 9 Runtime）：
+
+\begin{lstlisting}[language=bash]
+dotnet publish src/Shuheng.Api/Shuheng.Api.csproj `
+  -c Release `
+  -o ..\..\release\app `
+  --no-self-contained
+\end{lstlisting}
+
+自包含发布（体积大，目标机无需安装运行时）：
+
+\begin{lstlisting}[language=bash]
+dotnet publish src/Shuheng.Api/Shuheng.Api.csproj `
+  -c Release `
+  -r win-x64 `
+  --self-contained true `
+  -o ..\..\release\app-win-x64
+\end{lstlisting}
+
+发布目录应包含 \code{Shuheng.Api.dll}、依赖项、\code{appsettings.json}、\code{wwwroot} 和运行时配置。压缩时保留目录结构，不要只压缩 \code{Shuheng.Api.dll}。
+
+\subsection{编译本手册}
+
+\begin{lstlisting}[language=bash]
+cd docs
+latexmk -xelatex -interaction=nonstopmode -halt-on-error shuheng-manual.tex
+\end{lstlisting}
+
+生成 \code{shuheng-manual.pdf}。若使用 MiKTeX，首次编译可能自动安装宏包；建议使用完整 TeX Live 以避免网络依赖。清理中间文件：
+
+\begin{lstlisting}[language=bash]
+latexmk -c
+\end{lstlisting}
+
+\subsection{发布检查表}
+
+\begin{itemize}[leftmargin=2em]
+  \item 前端 \code{npm run build} 成功，\code{wwwroot} 为最新；
+  \item 后端 \code{dotnet build -c Release} 0 错误；
+  \item 发布目录可在干净环境启动，\code{/api/health} 返回正常；
+  \item 数据库与上传目录使用独立于程序的持久化路径；
+  \item 主密钥通过环境变量注入，未写入配置文件；
+  \item PDF 手册与程序压缩包版本号一致；
+  \item Release Notes 写明升级注意事项与已知限制。
+\end{itemize}
+
+% ── 6 ───────────────────────────────────────────────────────
+\section{技术说明}
+
+\subsection{分层与依赖方向}
+
+\begin{center}
+\fcolorbox{navy}{mist}{%
+\begin{minipage}{0.92\linewidth}
+\centering
+\small
+Shuheng.Web（Vue 3） \(\longrightarrow\) Shuheng.Api（ASP.NET Core）\\
+\(\longrightarrow\) Shuheng.Infrastructure（EF Core / 安全 / 平台服务）\\
+\(\longrightarrow\) Shuheng.Domain（实体 / 枚举 / 纯规则）
+\end{minipage}}
+\end{center}
+
+依赖方向始终指向领域层。领域层不引用 ASP.NET Core、EF Core 或任何 Web 类型；控制器只编排用例，不重复实现计票、评分、编号等规则。
+
+\subsection{项目职责}
+
+\begin{longtable}{>{\bfseries}p{4.0cm}p{11.0cm}}
+\toprule
+项目 & 职责 \\
+\midrule
+\endhead
+\code{Shuheng.Domain} & 实体、枚举、值对象；计票、考试评分、书籍号、审批链、金额大写、工作日、资质门槛等纯规则 \\
+\code{Shuheng.Infrastructure} & \code{ShuhengDbContext}、Argon2id、TOTP、AES-GCM、OpenPGP、机关层级、审计、通知、流水号、文件存储 \\
+\code{Shuheng.Api} & 控制器、认证与 CSRF、过滤器、异常映射、种子数据、静态站点托管 \\
+\code{Shuheng.Web} & Vue 3 组合式 API、Vue Router、Bootstrap 5、统一请求层、页面与组件 \\
+\bottomrule
+\end{longtable}
+
+\subsection{核心数据模型}
+
+\begin{longtable}{>{\bfseries}p{3.2cm}p{11.8cm}}
+\toprule
+实体 & 说明 \\
+\midrule
+\endhead
+\code{OrgUnit} & 机关树节点；类型、上级、层级、席位策略、任期、连任上限、职务白名单 \\
+\code{Role} & 职务；是否管理类、是否专门职务 \\
+\code{Appointment} & 会员—职务—机关—任期—届次；撤销保留历史 \\
+\code{Member} & 会员；类别、状态、机关、入会时间、动态口令、强制改密 \\
+\code{MembershipApplication} & 入会申请与审批步骤；普通会员/护航人员不落机关 \\
+\code{MatterType} & 事项类型；表单 schema、审批方式、时限、收费、出证、归档配置 \\
+\code{Matter} & 事项实例；表单快照、状态、审批步骤、附件、留言、收费、结果、归档号 \\
+\code{Vote} / \code{VoteOption} / \code{VoteBallot} & 表决、选项、选票；范围、门槛、法定人数、匿名、截止时间 \\
+\code{Proposal} & 提案；类型、对象、依据、状态、关联表决 \\
+\code{Election} / \code{ElectionCandidate} & 选举；目标机关、席位、任期、候选人、继承人、继承命令 \\
+\code{Document} / \code{DocumentStamp} & 文书、版本、密级、可见范围、用印记录、访问日志 \\
+\code{Ticket} / \code{TicketUpdate} & 工单与办理记录；统一状态机 \\
+\code{EscortTask} / \code{Qualification} & 护航任务、任务事件、接单资质与押金 \\
+\code{FundingRequest} & 资金申请、明细、三级审批、付款 \\
+\code{DisciplineCase} / \code{Appeal} / \code{JudicialPanelMember} & 司法案件、审判组织、证据、听证、执行、上诉与再审 \\
+\code{ExamPaper} / \code{ExamAttempt} / \code{CertificationHolder} & 试卷、答题、评分、证书 \\
+\code{BookNumber} / \code{CodeTableEntry} & 书籍号与语种/内容代码表 \\
+\code{Notification} / \code{AuditLog} / \code{Setting} & 站内通知、审计日志、系统设置 \\
+\bottomrule
+\end{longtable}
+
+\subsection{认证与安全}
+
+\begin{itemize}[leftmargin=2em]
+  \item \kw{口令}：Argon2id，随机盐，PHC 字符串存储；验证成功后按需升级参数。
+  \item \kw{会话}：Cookie \code{shuheng_auth}，HttpOnly、SameSite=Lax、12 小时滑动过期；API 未授权返回 401/403 JSON，不跳登录页。
+  \item \kw{CSRF}：\code{shuheng_csrf} Cookie + \code{X-CSRF} 头双提交；所有非 GET/HEAD 请求校验。
+  \item \kw{动态口令}：TOTP；密钥用 AES-256-GCM 加密后存储；关闭时同时校验口令与动态码。
+  \item \kw{登录限流}：按账号 + IP 统计失败次数；账号不存在与动态码错误同样计数，成功后才清零。
+  \item \kw{上传}：扩展名白名单、大小限制、随机文件名、按年月分目录、SHA-256 记录；文件不在静态根下，下载经控制器鉴权。
+  \item \kw{响应头}：\code{X-Content-Type-Options: nosniff}、\code{X-Frame-Options: DENY}、\code{Referrer-Policy: same-origin}。
+\end{itemize}
+
+\subsection{状态机与关键约束}
+
+\begin{longtable}{>{\bfseries}p{3.4cm}p{11.6cm}}
+\toprule
+流程 & 关键约束 \\
+\midrule
+\endhead
+入会审批 & 单环节审批；普通会员/护航人员不落机关；机构成员批准后才写机关；入会时间从批准起算 \\
+事项 & 申请人不得审批或收取自己的事项；前一环未通过不得越级；终态不可倒回；已归档不可再改 \\
+文书 & 草稿不能直接生效；生效须用印；已生效实质字段冻结；归档/撤销保留历史 \\
+表决 & 未达法定人数无效；弃权不计有效票；过期自动开票；已投票不可改投 \\
+选举 & 候选人会龄与违规记录校验；多席按得票排序；同票复选；继承席位须继承命令 \\
+任免 & 固定席位不得增补；选举/继承席位不得普通免职；专门职务只能挂法定机关 \\
+资金 & 申请人回避；四级顺序审批；付款前校验余额与重复付款 \\
+司法 & 程序分级、三人审判小组与会员裁决团、公诉、质证、执行异议、赦免 \\
+工单 & 提交→受理→办理中→答复→关闭；终态不可逆；逾期标记并通知 \\
+考试 & 补考间隔；开考后入场时限；交卷后答案冻结；客观题自动评分、主观题人工评阅 \\
+\bottomrule
+\end{longtable}
+
+\subsection{编号与流水}
+
+平台使用持久化流水号，避免并发或重启后撞号。取号在独立作用域内完成，不把调用方尚未完成的实体改动一起保存。主要编号：
+
+\begin{itemize}[leftmargin=2em]
+  \item 工单：\code{T} + 年月日 + 流水；
+  \item 司法：\code{J} + 年份 + 流水；审判书另编 \code{S} 编号；
+  \item 提案：\code{P} + 年月日 + 流水；
+  \item 资金：\code{F} + 年月日 + 流水；
+  \item 文书：\code{DOC} + 年月日 + 流水；
+  \item 事项：按类型前缀 + 年月 + 流水；
+  \item 任务：\code{RW-YYYYMMDD-001}；
+  \item 准考证：\code{DF-YY-000000}；
+  \item 证书：\code{CODE-L级-YY-0000}；
+  \item 书籍号：语种 + 内容 + 年度 + 流水，固定九位。
+\end{itemize}
+
+所有编号在生成前会按既有最大序号校准，兼容种子数据与旧库；作废号保留，不复用。
+
+\subsection{API 约定}
+
+\begin{itemize}[leftmargin=2em]
+  \item 路由统一以 \code{/api} 开头；控制器按业务域拆分。
+  \item JSON 使用 camelCase；枚举序列化为字符串，前端按名称映射中文。
+  \item 分页参数 \code{page}、\code{pageSize}，页大小上限 200；返回 \code{items/total/page/pageSize}。
+  \item 可预期业务错误返回 400 ProblemDetails，未授权 401，无权 403，不存在 404；未处理异常只返回通用说明并写日志。
+  \item 写请求必须携带 \code{X-CSRF} 头；前端 \code{api.js} 自动从 Cookie 读取。
+\end{itemize}
+
+\subsection{扩展指南}
+
+\subsubsection{新增事项类型}
+
+优先使用管理端配置：设计表单 schema，选择审批方式，设置时限、收费、出证前缀与归档规则。只有需要新的状态机或跨模块副作用时，才新增控制器或领域服务。
+
+\subsubsection{新增业务模块}
+
+建议顺序：
+
+\begin{enumerate}[leftmargin=2em]
+  \item 在 \code{Shuheng.Domain} 定义实体、枚举与纯规则；
+  \item 在 \code{ShuhengDbContext} 注册 DbSet、索引与关系；
+  \item 在 \code{Shuheng.Infrastructure} 实现需要的平台服务；
+  \item 在 \code{Shuheng.Api} 新增控制器，复用 \code{MemberContext} 做授权；
+  \item 在 \code{Shuheng.Web} 增加页面、路由与导航；
+  \item 补充中文 XML 注释、状态机说明与部署影响。
+\end{enumerate}
+
+\subsubsection{修改状态机}
+
+先写清四件事：当前状态、允许的动作、动作人、失败后的状态。不要把权限判断散落在前端；前端只控制按钮显隐，最终以后端返回的 \code{can*} 与状态校验为准。
+
+\subsection{已知限制}
+
+\begin{enumerate}[leftmargin=2em]
+  \item 不自动导入旧系统数据库；历史数据迁移需单独立项。
+  \item 通知目前为站内通知，未接 SMTP/短信；服务层已留扩展点。
+  \item 考试防作弊为基础级：限时、一人一卷、交卷后不可改；未做摄像头监考、切屏检测。
+  \item SQLite 并发写为串行，高并发场景建议 MySQL。
+  \item 附件以下载为主，未内嵌 PDF/Office 预览。
+  \item 使用 \code{EnsureCreated} 建库，未提供版本化迁移；升级前必须备份。
+\end{enumerate}
+
+% ── 7 ───────────────────────────────────────────────────────
+\section{许可与致谢}
+
+本项目采用 \textbf{Dfrisc Open Content Agreement（DOCA）}。该协议为授权人自订的开放内容授权条款，不属于 MIT、Apache、GPL 等公开许可证体系；中文文本为唯一正式版本。使用、分发与修改前请完整阅读仓库根目录的 \code{LICENSE.md}。
+
+枢衡建立在 .NET、ASP.NET Core、EF Core、Vue、Vite、Bootstrap、BouncyCastle、Konscious Argon2 等开源项目之上。感谢这些项目的维护者与社区。
+
+\vfill
+\begin{center}
+{\color{gold}\rule{0.5\linewidth}{0.8pt}}\\[0.4cm]
+{\small\color{gray}枢衡 · 让每一次决定都有依据，让每一道流程都有回声}
+\end{center}
+
+\end{document}
+
+
+
+

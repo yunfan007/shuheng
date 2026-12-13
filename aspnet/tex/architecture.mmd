@@ -1,0 +1,29 @@
+%%{init: {"theme":"base","themeVariables":{"primaryColor":"#eef4ff","primaryBorderColor":"#2f6fed","primaryTextColor":"#0b2545","lineColor":"#64748b","fontFamily":"Microsoft YaHei, Noto Sans CJK SC, sans-serif","fontSize":"16px"}}}%%
+flowchart LR
+    subgraph Client [浏览器]
+        UI["Vue 3 + Bootstrap 5<br/>单页前端"]
+    end
+
+    subgraph Server [ASP.NET Core 9]
+        API["Shuheng.Api<br/>HTTP 边界"]
+        INF["Shuheng.Infrastructure<br/>基础设施"]
+        DOM["Shuheng.Domain<br/>领域规则"]
+    end
+
+    DB[("SQLite / MySQL")]
+    FS[("文件存储")]
+    PG[("OpenPGP")]
+
+    UI -->|"HTTP / JSON"| API
+    API --> INF
+    API --> DOM
+    INF --> DB
+    INF --> FS
+    INF --> PG
+
+    classDef client fill:#e8f1ff,stroke:#2f6fed,stroke-width:2px,color:#0b2545
+    classDef server fill:#f8fafc,stroke:#475569,stroke-width:2px,color:#0f172a
+    classDef data fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#064e3b
+    class UI client
+    class API,INF,DOM server
+    class DB,FS,PG data
