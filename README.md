@@ -168,6 +168,27 @@ php -S 127.0.0.1:8080 -t public public/router.php
 
 首次启动会自动建库、建目录并写入种子数据；演示账号与初始口令见各实现 README。**首次登录后请立即修改全部初始口令。**
 
+## 统一构建
+
+项目根目录提供 `build.ps1`，可一次构建两套实现、两本手册和 Windows 安装包，也可只构建其中一项。
+
+```powershell
+# 打开键盘菜单：方向键移动，空格勾选，A 全选，回车开始
+.\build.ps1
+
+# 直接构建指定组件
+.\build.ps1 -Components Aspnet,Manuals
+.\build.ps1 -Components All
+
+# 只打安装包；如前端尚未构建会自动补齐
+.\build.ps1 -Components Package
+
+# 生成带 .NET 运行时的自包含包
+.\build.ps1 -Components Package -SelfContained
+```
+
+构建前会统一检查 .NET 9 SDK、Node.js/npm、XeLaTeX 和源文件是否齐全，缺项会一次列出，不会构建到一半才失败。最终交付物只写入 `release/`，LaTeX 中间文件和源码目录中的 PDF 会被清理；默认安装包为框架依赖版本，目标机器需安装 .NET 9 运行时。
+
 ## 目录结构
 
 ```text
@@ -187,6 +208,7 @@ shuheng/
 │  ├─ tex/                 手册 LaTeX、部署指南与架构图
 │  ├─ LICENSE.md
 │  └─ README.md
+├─ build.ps1               统一构建脚本（键盘菜单 / 命令行参数）
 ├─ LICENSE.md              仓库级许可证（原样保留）
 └─ README.md
 ```
