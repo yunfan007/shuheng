@@ -246,6 +246,7 @@ function Show-BuildMenu {
     $index = 0
     $status = ''
     $originalCursorVisible = $true
+    $canClearScreen = -not [Console]::IsOutputRedirected
 
     try {
         try {
@@ -257,7 +258,14 @@ function Show-BuildMenu {
         }
 
         while ($true) {
-            Clear-Host
+            if ($canClearScreen) {
+                Clear-Host
+            }
+            else {
+                Write-Host ""
+                Write-Host ""
+            }
+
             Write-Host ""
             Write-Host "  枢衡构建中心" -ForegroundColor White
             Write-Host "  $Version · $Configuration" -ForegroundColor DarkGray
