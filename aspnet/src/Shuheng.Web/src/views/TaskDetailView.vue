@@ -100,6 +100,7 @@ onMounted(load)
                 <button v-if="task.canTake" class="btn btn-sm btn-primary" :disabled="busy" @click="act('take', {})">接单</button>
                 <button v-if="task.canApply" class="btn btn-sm btn-outline-primary" :disabled="busy" @click="act('apply', { note })">报名（待审核）</button>
                 <button v-if="isTaker && task.status === 'Assigned'" class="btn btn-sm btn-primary" :disabled="busy" @click="act('start', {})">开工</button>
+                <button v-if="(isTaker || task.canManage) && task.status === 'Assigned'" class="btn btn-sm btn-outline-secondary" :disabled="busy" @click="act('release', { note })">退回任务池</button>
                 <button v-if="isTaker && task.status === 'InProgress'" class="btn btn-sm btn-primary" :disabled="busy" @click="act('submit', { note })">提交验收</button>
                 <span v-if="task.canManage && ['Submitted', 'Disputed'].includes(task.status)" class="d-flex gap-2 align-items-center">
                   <input v-model="rating" type="number" min="0" max="5" class="form-control form-control-sm" style="width: 80px" />
