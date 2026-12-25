@@ -228,7 +228,7 @@ async function createProtest() { busy.value = true; try { await api.post('/judic
 async function reviewProtest(p, upheld) { busy.value = true; try { await api.post(`/judicial/protests/${p.id}/review`, { upheld, decision: prompt('审议结论') || '' }); await loadAux() } catch (e) { error.value = e.message } finally { busy.value = false } }
 async function createRecusal() { busy.value = true; try { await api.post('/judicial/recusals', recusalForm); await loadAux() } catch (e) { error.value = e.message } finally { busy.value = false } }
 async function decideRecusal(r, granted) { busy.value = true; try { await api.post(`/judicial/recusals/${r.id}/decide`, { granted, decision: prompt('回避决定') || '' }); await loadAux() } catch (e) { error.value = e.message } finally { busy.value = false } }
-async function removeUnwelcome(u) { busy.value = true; try { await api.delete(`/judicial/unwelcome/${u.id}`); await loadAux() } catch (e) { error.value = e.message } finally { busy.value = false } }
+async function removeUnwelcome(u) { busy.value = true; try { await api.del(`/judicial/unwelcome/${u.id}`); await loadAux() } catch (e) { error.value = e.message } finally { busy.value = false } }
 
 onMounted(async () => { await load(); await loadAux() })
 </script>

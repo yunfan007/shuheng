@@ -138,7 +138,7 @@ onMounted(async () => {
           <td class="text-end">
             <button v-if="canOpenVote(item) && (item.status === 'Draft' || item.status === 'Review')" class="btn btn-sm btn-link" @click="openVoteDialog(item)">付诸表决</button>
             <RouterLink v-if="item.voteId" :to="`/votes/${item.voteId}`" class="btn btn-sm btn-link">查看表决</RouterLink>
-            <button v-if="isAdmin && item.status === 'Review'" class="btn btn-sm btn-link" @click="decide(item, true)">通过</button>
+            <button v-if="isAdmin && !item.voteId && item.status === 'Review'" class="btn btn-sm btn-link" @click="decide(item, true)">通过</button>
             <button v-if="isAdmin && item.status === 'Review'" class="btn btn-sm btn-link text-danger" @click="decide(item, false)">否决</button>
             <button v-if="(item.status === 'Draft' || item.status === 'Review') && (item.mine || session.user?.isAdmin)" class="btn btn-sm btn-link text-secondary" @click="withdraw(item)">撤回</button>
           </td>
