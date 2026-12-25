@@ -208,8 +208,9 @@ npm ci
 npm run build
 cd ../..
 
-# 2. 设置主密钥并启动
+# 2. 设置主密钥与会长初始口令并启动
 $env:SHUHENG_MASTER_KEY = "请替换为至少 32 字节的随机串"
+$env:Platform__FounderPassword = "请替换为至少 12 位且非演示口令的会长初始口令"
 dotnet run --project src/Shuheng.Api --urls http://127.0.0.1:5080
 \end{lstlisting}
 
@@ -451,9 +452,10 @@ Vite 开发服务器会把 \code{/api} 代理到后端；生产环境则由 ASP.
 \code{Platform:SeedDemoData} & \code{SHUHENG_SEED_DEMO} & 仅开发环境生效；是否写入演示数据（默认开启） \\
 \code{Platform:FounderPassword} & \code{Platform__FounderPassword} & 正式库首次启动创建会长的口令，至少 12 位且不得为演示口令 \\
 \code{Platform:UploadRoot} & \code{SHUHENG_UPLOAD_ROOT} & 上传根目录 \\
-\code{Platform:PublicBaseUrl} & \code{SHUHENG_PUBLIC_BASE_URL} & 对外访问地址，用于通知与链接 \\
 \bottomrule
 \end{longtable}
+
+\notice{\textbf{首次建库提示：}\code{Platform__FounderPassword} 只在正式库首次启动、创建会长账号时使用；已有数据库不会重复写入种子，初始化完成后可从环境配置中移除。}
 
 \notice{\textbf{主密钥不要入库、不要入仓、不要写进镜像。}丢失主密钥会导致已加密的 TOTP 秘钥和 GPG 私钥无法解密；泄露主密钥则等同于泄露这些敏感字段。}
 
@@ -462,7 +464,8 @@ Vite 开发服务器会把 \code{/api} 代理到后端；生产环境则由 ASP.
 方式一：命令行运行。
 
 \begin{lstlisting}[language=bash]
-$env:SHUHENG_MASTER_KEY = "生产主密钥"
+$env:SHUHENG_MASTER_KEY = "请替换为至少 32 字节的随机串"
+$env:Platform__FounderPassword = "请替换为至少 12 位且非演示口令的会长初始口令"
 $env:ASPNETCORE_URLS = "http://127.0.0.1:5080"
 dotnet .\Shuheng.Api.dll
 \end{lstlisting}
@@ -493,7 +496,8 @@ ExecStart=/usr/bin/dotnet /opt/shuheng/Shuheng.Api.dll
 Restart=always
 RestartSec=5
 Environment=ASPNETCORE_URLS=http://127.0.0.1:5080
-Environment=SHUHENG_MASTER_KEY=请替换为生产主密钥
+Environment=SHUHENG_MASTER_KEY=请替换为至少32字节的随机主密钥
+Environment=Platform__FounderPassword=请替换为至少12位且非演示口令的会长初始口令
 Environment=SHUHENG_DB_PROVIDER=Sqlite
 
 [Install]

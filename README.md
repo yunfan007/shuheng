@@ -159,6 +159,7 @@
 
 ```powershell
 $env:SHUHENG_MASTER_KEY = "请替换为至少 32 字节的随机串"
+$env:Platform__FounderPassword = "请替换为至少 12 位且非演示口令的会长初始口令"
 dotnet .\Shuheng.Api.dll --urls http://127.0.0.1:5080
 ```
 
@@ -174,6 +175,7 @@ npm run build
 cd ../..
 
 $env:SHUHENG_MASTER_KEY = "请替换为至少 32 字节的随机串"
+$env:Platform__FounderPassword = "请替换为至少 12 位且非演示口令的会长初始口令"
 dotnet run --project src/Shuheng.Api --urls http://127.0.0.1:5080
 ```
 

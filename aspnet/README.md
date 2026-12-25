@@ -124,10 +124,11 @@
 
 ```powershell
 $env:SHUHENG_MASTER_KEY = "请替换为至少 32 字节的随机串"
+$env:Platform__FounderPassword = "请替换为至少 12 位且非演示口令的会长初始口令"
 dotnet .\Shuheng.Api.dll --urls http://127.0.0.1:5080
 ```
 
-浏览器打开 <http://127.0.0.1:5080>。首次启动会自动创建 SQLite 数据库、上传目录与种子数据。
+浏览器打开 <http://127.0.0.1:5080>。首次启动会自动创建 SQLite 数据库与上传目录：开发环境按配置写入演示数据；非开发环境用于正式库，首次启动必须提供会长初始口令，且不会写入演示账号。`Platform__FounderPassword` 只在首次建库创建会长时使用，初始化完成后可从环境配置中移除。
 
 ### 方式二：从源码运行
 
@@ -143,8 +144,9 @@ npm ci
 npm run build
 cd ../..
 
-# 2. 设置主密钥并启动
+# 2. 设置主密钥与会长初始口令并启动
 $env:SHUHENG_MASTER_KEY = "请替换为至少 32 字节的随机串"
+$env:Platform__FounderPassword = "请替换为至少 12 位且非演示口令的会长初始口令"
 dotnet run --project src/Shuheng.Api --urls http://127.0.0.1:5080
 ```
 
