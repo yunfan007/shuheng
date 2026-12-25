@@ -46,22 +46,46 @@ export async function request(path, { method = 'GET', body, query, headers = {},
     init.headers['X-CSRF'] = readCookie('shuheng_csrf')
   }
 
-  const response = await fetch(url, init)
-  const isJson = (response.headers.get('content-type') || '').includes('json')
-  const payload = isJson ? await response.json().catch(() => null) : null
+  // 网络中断、反向代理误返首页、损坏的 JSON 都不能当作写入成功，也不自动重发。
+  function fail(message, status = 0, payload = null) {
+    if (!noToast && status !== 401) notifyError(message)
+    throw new ApiError(message, status, payload)
+  }
+  let response
+  try {
+    response = await fetch(url, init)
+  } catch {
+    fail(method === 'GET' || method === 'HEAD'
+      ? '无法连接服务器，请检查网络后重试。'
+      : '网络中断，操作结果未知，请先刷新并核对记录。')
+  }
+  if (response.ok && (response.status === 204 || response.status === 205 || method === 'HEAD')) return null
+  const type = (response.headers.get('content-type') || '').toLowerCase()
+  let payload = null
+  if (type.includes('json')) {
+    try { payload = await response.json() } catch {
+      if (response.ok) fail('服务器返回的数据不完整，请刷新核对结果。', response.status)
+    }
+  } else if (response.ok) {
+    fail('接口未返回 JSON，请检查服务配置并核对操作结果。', response.status)
+  } else if (type.startsWith('text/plain') && response.status < 500) {
+    // ASP.NET 的 BadRequest(string) 会返回纯文本，不能只显示 HTTP 状态码。
+    payload = await response.text().catch(() => '')
+  }
 
   if (!response.ok) {
     const message =
+      (typeof payload === 'string' && payload.trim()) ||
       payload?.detail ||
       payload?.message ||
       (payload?.errors ? Object.values(payload.errors).flat().join('；') : '') ||
       payload?.title ||
-      `请求失败（${response.status}）`
-    // 401 由路由/登录页处理，避免未登录时刷屏；其余错误统一浮出，防止弹窗内失败无反馈。
-    if (!noToast && response.status !== 401 && typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('shuheng:api-error', { detail: { message, status: response.status } }))
+      (response.status === 401 ? '请重新登录。' : `请求失败（${response.status}）`)
+    // 业务请求中途过期不能只隐藏提示；登录凭据错误则交给登录页本地处理。
+    if (response.status === 401 && !url.startsWith('/api/auth/') && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('shuheng:session-expired'))
     }
-    throw new ApiError(message, response.status, payload)
+    fail(message, response.status, payload)
   }
 
   return payload
@@ -87,5 +111,4 @@ export function formatDate(value, withTime = true) {
 export function money(value) {
   return Number(value || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
-
 

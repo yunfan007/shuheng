@@ -19,8 +19,14 @@ const form = reactive({ title: '', game: 'Minecraft', category: '', description:
 
 const levelLabel = { None: '无', Small: '小单', Medium: '中单', Large: '大单' }
 const statusLabels = { Open: '待接单', Assigned: '已派单', InProgress: '进行中', Submitted: '待验收', Accepted: '已验收', Disputed: '争议中', Cancelled: '已中止', Expired: '已过期' }
+const expectedDeposit = computed(() => form.requiredLevel === 'Large' ? Math.min(Math.max(Number(form.reward) || 0, 0) * 0.1, 300) : 0)
+
+function levelForReward(reward) {
+  return reward < 300 ? 'Small' : (reward < 1000 ? 'Medium' : 'Large')
+}
 
 async function load() {
+  state.error = ''
   try {
     const data = await api.get('/tasks', { scope: state.scope, status: state.status, page: state.page, pageSize: state.pageSize })
     state.items = data.items
@@ -36,13 +42,18 @@ function switchScope(scope) {
 
 async function submit() {
   if (!form.title.trim()) return notifyError('任务名称不可为空。')
+  if (!form.game.trim()) return notifyError('游戏名称不可为空。')
+  const reward = Number(form.reward)
+  if (!Number.isFinite(reward) || reward < 0) return notifyError('酬金必须是不小于零的有效金额。')
+  const expectedLevel = levelForReward(reward)
+  if (form.requiredLevel !== expectedLevel) return notifyError(`按酬金应选择${levelLabel[expectedLevel]}。`)
   const deadline = new Date(form.deadline)
-  if (!form.deadline || Number.isNaN(deadline.getTime())) return notifyError('请选择有效的截止时间。')
+  if (!form.deadline || Number.isNaN(deadline.getTime()) || deadline <= new Date()) return notifyError('截止时间必须晚于当前时间。')
   busy.value = true
   try {
     await api.post('/tasks', {
       ...form,
-      reward: Number(form.reward), deposit: Number(form.deposit),
+       reward, deposit: Number(expectedDeposit.value.toFixed(2)),
       deadline: deadline.toISOString()
     })
     showCreate.value = false
@@ -89,8 +100,8 @@ onMounted(load)
           <td class="small text-secondary">{{ formatDate(item.deadline) }}</td>
           <td><StatusBadge :status="item.status" :label="statusLabels[item.status] || item.status" /></td>
           <td class="text-end">
-            <button v-if="item.status === 'Open' && item.dispatcherId !== session.user?.id && item.requiredLevel === 'Small'" class="btn btn-sm btn-outline-primary" @click="take(item)">接单</button>
-            <RouterLink v-else-if="item.status === 'Open' && item.dispatcherId !== session.user?.id" :to="`/tasks/${item.id}`" class="btn btn-sm btn-outline-primary">报名</RouterLink>
+            <button v-if="item.canTake === true || (item.canTake == null && item.status === 'Open' && item.dispatcherId !== session.user?.id && item.requiredLevel === 'Small')" class="btn btn-sm btn-outline-primary" @click="take(item)">接单</button>
+            <RouterLink v-else-if="item.canApply === true || (item.canApply == null && item.status === 'Open' && item.dispatcherId !== session.user?.id && item.requiredLevel !== 'Small')" :to="`/tasks/${item.id}`" class="btn btn-sm btn-outline-primary">报名</RouterLink>
             <RouterLink :to="`/tasks/${item.id}`" class="btn btn-sm btn-link">详情</RouterLink>
           </td>
         </tr>
@@ -103,8 +114,8 @@ onMounted(load)
 
   <AppModal v-model="showCreate" title="发布护航任务" size="modal-lg" :busy="busy" @confirm="submit">
     <div class="row g-3">
-      <div class="col-12"><label class="form-label small">任务标题 *</label><input v-model="form.title" class="form-control" /></div>
-      <div class="col-md-6"><label class="form-label small">游戏 *</label><input v-model="form.game" class="form-control" /></div>
+       <div class="col-12"><label class="form-label small">任务标题 *</label><input v-model="form.title" maxlength="120" class="form-control" /></div>
+       <div class="col-md-6"><label class="form-label small">游戏 *</label><input v-model="form.game" maxlength="80" class="form-control" /></div>
       <div class="col-md-6"><label class="form-label small">类别</label><input v-model="form.category" class="form-control" /></div>
       <div class="col-12"><label class="form-label small">任务说明</label><textarea v-model="form.description" class="form-control" rows="4"></textarea></div>
       <div class="col-md-6"><label class="form-label small">委托人</label><input v-model="form.clientName" class="form-control" /></div>
@@ -116,8 +127,7 @@ onMounted(load)
       </div>
       <div class="col-md-3"><label class="form-label small">截止时间</label><input v-model="form.deadline" type="datetime-local" class="form-control" /></div>
       <div class="col-md-6"><label class="form-label small">酬金（元）</label><input v-model="form.reward" type="number" step="0.01" class="form-control" /></div>
-      <div class="col-md-6"><label class="form-label small">押金（元）</label><input v-model="form.deposit" type="number" step="0.01" class="form-control" /></div>
+       <div class="col-md-6"><label class="form-label small">押金（元）</label><input :value="expectedDeposit.toFixed(2)" type="number" step="0.01" class="form-control" readonly /><div class="form-text">大单押金按酬金 10% 计算，最高 300 元。</div></div>
     </div>
   </AppModal>
 </template>
-

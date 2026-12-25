@@ -7,6 +7,8 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { refreshSession, session } from './store'
 
 const routes = [
+  { path: '/charter', name: 'charter', component: () => import('./views/CharterView.vue'), meta: { title: '纲要与履办' } },
+  { path: '/wallet', name: 'wallet', component: () => import('./views/WalletView.vue'), meta: { title: '卡密与钱包' } },
   { path: '/login', name: 'login', component: () => import('./views/LoginView.vue'), meta: { public: true, title: '登录' } },
   { path: '/register', name: 'register', component: () => import('./views/RegisterView.vue'), meta: { public: true, title: '入会申请' } },
   { path: '/', name: 'dashboard', component: () => import('./views/DashboardView.vue'), meta: { title: '总览' } },
@@ -75,4 +77,3 @@ router.beforeEach(async (to) => {
 })
 
 export default router
-
