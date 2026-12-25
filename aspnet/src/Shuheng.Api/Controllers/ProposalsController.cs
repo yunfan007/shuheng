@@ -256,6 +256,8 @@ public sealed class ProposalsController(
             throw new DomainRuleException("该提案已有结论。");
         if (proposal.Status == ProposalStatus.Voting)
             throw new DomainRuleException("提案正在表决，须待表决结束，不能直接作出结论。");
+        if (proposal.VoteId is not null)
+            throw new DomainRuleException("该提案已付诸表决，请等待开票结果自动生效。");
         if (proposal.RequiresAssent || proposal.Type is ProposalType.Amendment or ProposalType.Initiative or
             ProposalType.Rejection or ProposalType.Recall or ProposalType.Sanction)
             throw new DomainRuleException("该类提案须经全体会员大会表决，不能由管理员直接作出结论。");

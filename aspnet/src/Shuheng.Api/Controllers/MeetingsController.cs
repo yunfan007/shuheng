@@ -100,10 +100,12 @@ public sealed class MeetingsController(
             orgUnit = meeting.OrgUnit?.Name,
             host = meeting.Host?.DisplayName,
             canHost = managed.Contains(meeting.OrgUnitId) || meeting.HostId == member.Id,
+            // 与 PHP 版一致：任何与会者（包括召集人）离会后都视为不在场，不能再发言。
+            joined = myParticipant is not null && myParticipant.LeftAt == null,
             canPost = meeting.Status == MeetingStatus.Active &&
-                      (meeting.HostId == member.Id ||
-                       (myParticipant is not null && myParticipant.LeftAt == null && !myParticipant.IsMuted)),
-            participants = meeting.Participants.Select(p => new
+                      myParticipant is not null && myParticipant.LeftAt == null && !myParticipant.IsMuted,
+            // 只列出当前仍在场的与会人员，已离会者不再计入。
+            participants = meeting.Participants.Where(p => p.LeftAt == null).Select(p => new
             {
                 p.Id, p.MemberId, name = p.Member?.DisplayName, p.IsHost, p.IsMuted, p.JoinedAt
             }),
