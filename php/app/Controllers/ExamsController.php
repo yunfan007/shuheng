@@ -28,7 +28,9 @@ final class ExamsController extends Controller
         );
         $now = Support::now();
         foreach ($rows as &$row) {
-            $row['is_open'] = $row['status'] === 'Scheduled' && $row['starts_at'] <= $now && $row['ends_at'] >= $now;
+            // 报名在开考前即可进行；开考后仍保留已报名者的入场窗口。
+            $row['is_open'] = in_array($row['status'], ['Scheduled', 'Ongoing'], true)
+                && $row['ends_at'] >= $now;
             $row['status_label'] = Labels::of($row['status']);
         }
         return $this->ok($rows);
@@ -64,10 +66,11 @@ final class ExamsController extends Controller
 
     public function papers(): Response
     {
-        $this->app->requireMember();
+        $member = $this->app->requireMember();
+        $where = Auth::isAdmin((int) $member['id']) ? '' : " WHERE p.status = 'Approved'";
         $rows = Db::all(
-            'SELECT p.*, c.name AS certification, (SELECT COUNT(*) FROM exam_questions q WHERE q.paper_id = p.id) AS questions
-             FROM exam_papers p LEFT JOIN certifications c ON c.id = p.certification_id ORDER BY p.id DESC'
+            "SELECT p.*, c.name AS certification, (SELECT COUNT(*) FROM exam_questions q WHERE q.paper_id = p.id) AS questions
+             FROM exam_papers p LEFT JOIN certifications c ON c.id = p.certification_id{$where} ORDER BY p.id DESC"
         );
         foreach ($rows as &$row) $row['status_label'] = Labels::of($row['status']);
         return $this->ok($rows);
@@ -82,11 +85,13 @@ final class ExamsController extends Controller
         $total = Support::float($data['totalScore'] ?? 160, 160);
         $pass = Support::float($data['passScore'] ?? 96, 96);
         if ($total <= 0 || $pass <= 0 || $pass > $total) throw new DomainException('及格分必须大于零且不超过卷面总分。');
+        $duration = Support::int($data['durationMinutes'] ?? 90, 90);
+        if ($duration <= 0 || $duration > 180) throw new DomainException('考试时长必须在 1 至 180 分钟之间。');
         $certId = Support::int($data['certificationId'] ?? 0) ?: null;
         if ($certId) $this->find('certifications', $certId, '认证项目不存在。');
         $id = Db::insert('exam_papers', [
             'title' => $title, 'type' => Support::str($data['type'] ?? 'JointA'), 'certification_id' => $certId,
-            'duration_minutes' => max(1, Support::int($data['durationMinutes'] ?? 90, 90)),
+            'duration_minutes' => $duration,
             'total_score' => $total, 'pass_score' => $pass, 'status' => 'Draft',
             'basis' => Support::str($data['basis'] ?? ''), 'approved_at' => '', 'created_at' => Support::now(),
         ]);
@@ -105,13 +110,16 @@ final class ExamsController extends Controller
         if ($number <= 0) throw new DomainException('题号必须为正整数。');
         $options = $data['options'] ?? [];
         if (!is_array($options)) $options = [];
+        if (Support::str($data['stem'] ?? '') === '') throw new DomainException('题干不能为空。');
+        $answer = trim(Support::str($data['answer'] ?? ''));
+        if ($section !== 'Essay' && $answer === '') throw new DomainException('客观题必须填写标准答案。');
         if (in_array($section, ['SingleChoice', 'MultipleChoice', 'Cloze'], true) && count($options) < 2) throw new DomainException('选择题至少需要两个选项。');
         $score = Support::float($data['score'] ?? 0);
         if ($score <= 0) throw new DomainException('题目分值必须大于零。');
         $qid = Db::insert('exam_questions', [
             'paper_id' => $paper['id'], 'section' => $section, 'number' => $number,
             'stem' => Support::str($data['stem'] ?? ''), 'options_json' => Support::encodeJson($options),
-            'answer' => Support::str($data['answer'] ?? ''), 'score' => $score,
+            'answer' => $answer, 'score' => $score,
             'cloze_group' => Support::str($data['clozeGroup'] ?? ''), 'explanation' => Support::str($data['explanation'] ?? ''),
             'created_at' => Support::now(),
         ]);
@@ -138,7 +146,7 @@ final class ExamsController extends Controller
         if (!in_array($member['status'], ['Active'], true)) throw new DomainException('当前会员状态不能报名考试。');
         $session = $this->find('exam_sessions', (int) $sessionId, '考场不存在。');
         $now = Support::now();
-        if ($session['status'] !== 'Scheduled' || $session['starts_at'] > $now || $session['ends_at'] < $now) throw new DomainException('该考场当前不接受报名。');
+        if (!in_array($session['status'], ['Scheduled', 'Ongoing'], true) || $session['ends_at'] < $now) throw new DomainException('该考场当前不接受报名。');
         $data = $this->app->request->body;
         $levelRank = max(1, min(3, Support::int($data['levelRank'] ?? 1, 1)));
         $paper = $this->find('exam_papers', (int) $session['paper_id'], '试卷不存在。');
@@ -300,12 +308,20 @@ final class ExamsController extends Controller
         $reg = $this->find('exam_registrations', (int) $attempt['registration_id'], '报名记录不存在。');
         if ((int) $reg['member_id'] !== (int) $member['id']) throw new \Shuheng\ForbiddenException('只能保存本人答卷。');
         if ($attempt['status'] !== 'InProgress') throw new DomainException('答卷已冻结，不能修改。');
+        $session = $this->find('exam_sessions', (int) $reg['session_id'], '考场不存在。');
+        $paper = $this->find('exam_papers', (int) $session['paper_id'], '试卷不存在。');
+        $validIds = array_fill_keys(array_map('strval', array_column(Db::all('SELECT id FROM exam_questions WHERE paper_id = ?', [$paper['id']]), 'id')), true);
+        $deadline = min(
+            strtotime((new \DateTimeImmutable($attempt['started_at'], new \DateTimeZone('UTC')))->modify('+' . (int) $paper['duration_minutes'] . ' minutes')->format(Support::DATE_FORMAT)),
+            strtotime($session['ends_at'])
+        );
+        if (time() > $deadline + 5) throw new DomainException('已到交卷时间，不能再修改答案。');
         $items = $this->app->request->input('answers', []);
         if (!is_array($items)) throw new DomainException('答案格式无效。');
         $answers = Support::decodeJson($attempt['answers_json'] ?? '{}', []);
         foreach ($items as $item) {
             $qid = Support::int($item['questionId'] ?? 0);
-            if ($qid <= 0) continue;
+            if ($qid <= 0 || !isset($validIds[(string) $qid])) continue;
             $answer = (string) ($item['answer'] ?? '');
             if (mb_strlen($answer) > 10000) throw new DomainException('单题答案过长。');
             $answers[(string) $qid] = $answer;
@@ -323,13 +339,19 @@ final class ExamsController extends Controller
         if ($attempt['status'] !== 'InProgress') throw new DomainException('答卷已提交。');
         $items = $this->app->request->input('answers', []);
         $answers = Support::decodeJson($attempt['answers_json'] ?? '{}', []);
-        if (is_array($items)) foreach ($items as $item) {
-            $qid = Support::int($item['questionId'] ?? 0);
-            if ($qid > 0) $answers[(string) $qid] = (string) ($item['answer'] ?? '');
-        }
         $session = $this->find('exam_sessions', (int) $reg['session_id'], '考场不存在。');
         $paper = $this->find('exam_papers', (int) $session['paper_id'], '试卷不存在。');
         $questions = Db::all('SELECT * FROM exam_questions WHERE paper_id = ?', [$paper['id']]);
+        $validIds = array_fill_keys(array_map('strval', array_column($questions, 'id')), true);
+        $deadline = min(
+            strtotime((new \DateTimeImmutable($attempt['started_at'], new \DateTimeZone('UTC')))->modify('+' . (int) $paper['duration_minutes'] . ' minutes')->format(Support::DATE_FORMAT)),
+            strtotime($session['ends_at'])
+        );
+        // 超时交卷只评阅已保存答案，不接受超时请求中夹带的新答案。
+        if (time() <= $deadline + 5 && is_array($items)) foreach ($items as $item) {
+            $qid = Support::int($item['questionId'] ?? 0);
+            if ($qid > 0 && isset($validIds[(string) $qid])) $answers[(string) $qid] = (string) ($item['answer'] ?? '');
+        }
         $graded = ExamScoring::grade($questions, $answers);
         $status = $graded['manualPending'] > 0 ? 'Submitted' : 'Graded';
         $total = $graded['objectiveScore'];

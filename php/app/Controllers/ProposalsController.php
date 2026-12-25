@@ -67,6 +67,12 @@ final class ProposalsController extends Controller
             if (!$targetId) throw new DomainException('处分或罢免提案必须锁定所针对之会员。');
             $target = $this->find('members', $targetId, '所针对之会员不存在。');
             if ($target['status'] !== 'Active') throw new DomainException('所针对之会员已不在册。');
+            if ($type === 'Sanction' && !in_array(Support::str($data['targetSanction'] ?? ''), ['Suspension', 'Expulsion'], true)) {
+                throw new DomainException('处分提案须选择停权或除名。');
+            }
+            if ($type === 'Recall' && !empty($data['targetSanction'])) {
+                throw new DomainException('罢免提案不应附带处分种类。');
+            }
         }
         $id = Db::insert('proposals', [
             'code' => Sequence::next('P', (int) date('Y')), 'title' => $title, 'body' => $body, 'type' => $type,
@@ -101,13 +107,29 @@ final class ProposalsController extends Controller
         $scope = Support::str($data['scope'] ?? 'AllMembers');
         $threshold = Support::str($data['threshold'] ?? 'SimpleMajority');
         $orgId = !empty($data['orgUnitId']) ? (int) $data['orgUnitId'] : null;
+        if (!in_array($scope, ['AllMembers', 'OrgUnit', 'OrgUnitTree', 'RoleCode'], true)) throw new DomainException('投票范围无效。');
+        if (!in_array($threshold, ['SimpleMajority', 'TwoThirds', 'Unanimous'], true)) throw new DomainException('表决门槛无效。');
+        $allMemberTypes = ['Amendment', 'Initiative', 'Rejection', 'Recall', 'Sanction'];
+        if (in_array($proposal['type'], $allMemberTypes, true) || !empty($proposal['requires_assent'])) {
+            if ($scope !== 'AllMembers' || $orgId !== null) throw new DomainException('该类提案必须提交全体会员大会全员表决。');
+        }
+        $quorum = Support::float($data['quorumRatio'] ?? 0.5, 0.5);
+        if ($quorum < 0 || $quorum > 1) throw new DomainException('法定人数比例应在 0 至 1 之间。');
+        if ($scope === 'AllMembers' && $orgId !== null) throw new DomainException('全员投票不隶属于某一机关。');
+        if (in_array($scope, ['OrgUnit', 'OrgUnitTree'], true)) {
+            $org = Db::one('SELECT * FROM org_units WHERE id = ? AND is_active = 1', [$orgId]);
+            if (!$org || in_array($org['type'], ['Assembly', 'StandingCommittee', 'AuditBoard'], true)) {
+                throw new DomainException('请选择有效的常设业务机关；大会、常委会与审计席请使用全员投票。');
+            }
+        }
         $eligible = count(Auth::eligibleIds(['scope' => $scope, 'org_unit_id' => $orgId, 'role_code' => '']));
         Db::begin();
         try {
             $voteId = Db::insert('votes', [
                 'title' => '提案表决：' . $proposal['title'], 'description' => mb_substr($proposal['body'], 0, 500),
-                'type' => 'Proposal', 'status' => 'Active', 'is_anonymous' => 0, 'threshold' => $threshold,
-                'scope' => $scope, 'org_unit_id' => $orgId, 'role_code' => '', 'quorum_ratio' => Support::float($data['quorumRatio'] ?? 0.5, 0.5),
+                'type' => !empty($proposal['requires_assent']) ? 'Assent' : ($proposal['type'] === 'Recall' ? 'Recall' : 'Proposal'),
+                'status' => 'Active', 'is_anonymous' => 0, 'threshold' => $threshold,
+                'scope' => $scope, 'org_unit_id' => $orgId, 'role_code' => '', 'quorum_ratio' => $quorum,
                 'initiated_by_member_id' => $this->app->member['id'], 'deadline' => $deadline, 'closed_at' => null,
                 'related_type' => 'proposal', 'related_id' => (int) $proposal['id'],
                 'total_eligible' => $eligible, 'result_summary' => '', 'created_at' => Support::now(),
@@ -132,6 +154,9 @@ final class ProposalsController extends Controller
         if (!in_array($proposal['status'], ['Review', 'Voting'], true)) throw new DomainException('该提案当前不能通过。');
         // 已付诸全员表决的提案只能由开票结果落地，管理员不得绕过表决直接通过。
         if ($proposal['vote_id']) throw new DomainException('该提案已付诸表决，请等待开票结果自动生效。');
+        if (!empty($proposal['requires_assent']) || in_array($proposal['type'], ['Amendment', 'Initiative', 'Rejection', 'Recall', 'Sanction'], true)) {
+            throw new DomainException('该类提案须经全体会员大会表决，不能由管理员直接通过。');
+        }
         $note = Support::str($this->app->request->input('note'));
         $this->applyProposal($proposal);
         Db::update('proposals', ['status' => 'Adopted', 'decision_note' => $note, 'decided_at' => Support::now()], 'id = ?', [$proposal['id']]);
@@ -144,6 +169,10 @@ final class ProposalsController extends Controller
         $this->app->requireAdmin();
         $proposal = $this->find('proposals', (int) $id, '提案不存在。');
         if (!in_array($proposal['status'], ['Review', 'Voting'], true)) throw new DomainException('该提案当前不能否决。');
+        if ($proposal['vote_id']) throw new DomainException('该提案已付诸表决，请等待开票结果自动生效。');
+        if (!empty($proposal['requires_assent']) || in_array($proposal['type'], ['Amendment', 'Initiative', 'Rejection', 'Recall', 'Sanction'], true)) {
+            throw new DomainException('该类提案须经全体会员大会表决，不能由管理员直接否决。');
+        }
         Db::update('proposals', ['status' => 'Rejected', 'decision_note' => Support::str($this->app->request->input('note')), 'decided_at' => Support::now()], 'id = ?', [$proposal['id']]);
         $this->app->audit('否决提案', 'proposal', $proposal['title']);
         return $this->ok(['ok' => true]);
@@ -167,7 +196,7 @@ final class ProposalsController extends Controller
         $targetId = $proposal['target_member_id'] ? (int) $proposal['target_member_id'] : 0;
         if (!$targetId) return;
         if ($proposal['type'] === 'Sanction') {
-            $status = $proposal['target_sanction'] === 'Expulsion' ? 'Banned' : 'Suspended';
+            $status = $proposal['target_sanction'] === 'Expulsion' ? 'Expelled' : 'Suspended';
             Db::update('members', ['status' => $status], 'id = ?', [$targetId]);
             $this->app->notify($targetId, '纪律处分', '依提案表决结果，您的会员状态变更为：' . Labels::of($status), 'Finance');
         } elseif ($proposal['type'] === 'Recall') {

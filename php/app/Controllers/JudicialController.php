@@ -467,7 +467,7 @@ final class JudicialController extends Controller
         }
         $judgeCount = count($judges);
         $juryCount = count($jury);
-        if ($judgeCount > 1 && $guilty + $notGuilty < $judgeCount) {
+        if ($guilty + $notGuilty < $judgeCount) {
             throw new DomainException('审判小组成员均须表决。');
         }
         if ($juryCount > 0 && $juryGuilty + $juryNotGuilty < $juryCount) {
@@ -515,6 +515,7 @@ final class JudicialController extends Controller
         $this->requireJudicial($member);
         $case = $this->loadCase((int) $id);
         if (empty($case['judgment_at'])) throw new DomainException('尚未作成审判书。');
+        if (!empty($case['judgment_published_at'])) throw new DomainException('审判书已经公示，不能重复公示。');
         $now = Support::now();
         $deadline = gmdate(Support::DATE_FORMAT, strtotime($now . ' +24 hours'));
         Db::update('judicial_case_meta', [
@@ -551,6 +552,7 @@ final class JudicialController extends Controller
         $member = $this->app->requireMember();
         $case = $this->loadCase((int) $id);
         if ((int) $case['subject_member_id'] !== (int) $member['id']) throw new ForbiddenException('仅受审会员可提起上诉。');
+        if (empty($case['judgment_published_at'])) throw new DomainException('审判书尚未公示，不能提起上诉。');
         if (!in_array($case['status'], ['Decided', 'NoViolation'], true)) throw new DomainException('当前状态不能上诉。');
         if (Db::exists('judicial_appeals', "case_id = ? AND status = 'Pending'", [$case['id']])) throw new DomainException('已有待处理之上诉或者申诉。');
         if (!empty($case['appeal_waived'])) throw new DomainException('已明确拒绝上诉，不得再提起上诉。');

@@ -198,6 +198,10 @@ final class App
             return $this->problem(403, '无权办理', $e->getMessage());
         } catch (NotFoundException $e) {
             return $this->problem(404, '对象不存在', $e->getMessage());
+        } catch (RateLimitException $e) {
+            $response = $this->problem(429, '请求过于频繁', $e->getMessage());
+            $response->headers['Retry-After'] = (string) max(1, $e->retryAfter);
+            return $response;
         } catch (\Throwable $e) {
             $this->logError($e);
             return $this->problem(500, '服务器内部错误', '服务器内部错误，请稍后重试或联系管理员。');
@@ -291,6 +295,8 @@ final class App
 
     private function withSecurityCookies(Response $response): Response
     {
+        // API 含有会话、卡密、电子票据等个人信息，代理和浏览器均不得复用响应。
+        if (str_starts_with($this->request->path, '/api/')) $response->header('Cache-Control', 'no-store');
         if ($this->csrf) $response->cookie('shuheng_csrf', $this->csrf, time() + 7 * 86400, false);
         // 会话 Cookie 由 session_start() 按 session_set_cookie_params() 统一下发，
         // 这里不再重复 setcookie，避免同一响应出现两条 shuheng_sid。
@@ -431,12 +437,13 @@ final class App
 
     public function notifyOrgAdmins(int $orgUnitId, string $title, string $content, string $type = 'System', string $relatedType = '', ?int $relatedId = null): void
     {
-        $ids = Db::all(
-            "SELECT DISTINCT a.member_id FROM appointments a JOIN roles r ON r.id = a.role_id
-             WHERE a.org_unit_id = ? AND a.revoked_at IS NULL AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?)
-               AND r.is_administrative = 1",
-            [$orgUnitId, Support::now()]
-        );
-        foreach ($ids as $row) $this->notify((int) $row['member_id'], $title, $content, $type, $relatedType, $relatedId);
+        $now = Support::now();
+        Db::run("INSERT INTO notifications(member_id, title, content, type, related_type, related_id, is_read, created_at)
+             SELECT DISTINCT a.member_id, ?, ?, ?, ?, ?, 0, ? FROM appointments a JOIN roles r ON r.id = a.role_id
+             JOIN members m ON m.id = a.member_id AND m.status = 'Active'
+             JOIN org_units u ON u.id = a.org_unit_id AND u.is_active = 1
+             WHERE a.org_unit_id = ? AND a.revoked_at IS NULL AND (a.start_at IS NULL OR a.start_at <= ?)
+               AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?) AND r.is_administrative = 1",
+            [$title, $content, $type, $relatedType, $relatedId, $now, $orgUnitId, $now, $now]);
     }
 }

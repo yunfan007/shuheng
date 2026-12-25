@@ -86,7 +86,8 @@ final class AuthController extends Controller
             'orgUnit' => $this->orgName($member['org_unit_id']), 'orgUnitId' => $member['org_unit_id'] ? (int) $member['org_unit_id'] : null,
             'forcePasswordChange' => (bool) $member['force_password_change'], 'totpEnabled' => (bool) $member['totp_enabled'],
             'joinedAt' => $member['joined_at'], 'lastLoginAt' => $member['last_login_at'], 'roles' => $roles,
-            'isAdmin' => $isAdmin, 'isFounder' => $isFounder, 'unread' => $unread, 'pendingApprovals' => $pending,
+            'isAdmin' => $isAdmin, 'isFounder' => $isFounder, 'isOversight' => Auth::isOversight((int) $member['id']),
+            'unread' => $unread, 'pendingApprovals' => $pending,
             'capabilities' => [
                 'members' => $isAdmin, 'orgUnits' => $isAdmin, 'legal' => $isAdmin, 'votes' => $isAdmin,
                 'tickets' => $isAdmin, 'documents' => $isAdmin, 'exams' => $isAdmin, 'bookNumbers' => $isAdmin,

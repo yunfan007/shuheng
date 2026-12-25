@@ -81,6 +81,9 @@ final class DocumentsController extends Controller
         if (!in_array($visibility, ['All', 'OrgUnit', 'Specific'], true)) $visibility = 'All';
         $classification = Support::str($data['classification'] ?? 'Internal');
         if (!in_array($classification, ['Public', 'Internal', 'Secret'], true)) $classification = 'Internal';
+        if ($classification === 'Secret' && $visibility === 'All') {
+            throw new DomainException('机密文书不得设为全员可见。');
+        }
         $dir = SHUHENG_UPLOAD . '/' . date('Y');
         if (!is_dir($dir)) mkdir($dir, 0775, true);
         $stored = date('Y') . '/' . bin2hex(random_bytes(8)) . '_' . $original;
@@ -114,11 +117,15 @@ final class DocumentsController extends Controller
         $data = $this->app->request->body;
         $status = Support::str($data['status'] ?? $document['status']);
         if ($status === 'Archived') {
+            if ($document['status'] !== 'Effective') throw new DomainException('只有已生效文书可以归档。');
             Db::update('documents', ['status' => 'Archived'], 'id = ?', [$document['id']]);
             $this->app->audit('归档文书', 'document', $document['code']);
             return $this->ok(['ok' => true]);
         }
         if (!in_array($status, ['Draft', 'Effective'], true)) throw new DomainException('文书状态无效。');
+        if ($status !== $document['status']) {
+            throw new DomainException('文书生效必须通过用印，不能直接修改状态。');
+        }
         $visibility = Support::str($data['visibility'] ?? $document['visibility']);
         if (!in_array($visibility, ['All', 'OrgUnit', 'Specific'], true)) throw new DomainException('可见范围无效。');
         Db::update('documents', [
@@ -162,11 +169,13 @@ final class DocumentsController extends Controller
         $data = $this->app->request->body;
         $stampName = Support::str($data['stampName'] ?? '');
         if ($stampName === '') throw new DomainException('请填写印章名称。');
+        $signature = trim(Support::str($data['signature'] ?? ''));
+        if ($signature === '') throw new DomainException('用印必须同时提交承办人的电子签名。');
         Db::insert('document_stamps', [
             'document_id' => $document['id'], 'stamp_name' => $stampName,
             'image_path' => '', 'pos_x' => Support::int($data['posX'] ?? 0), 'pos_y' => Support::int($data['posY'] ?? 0),
             'page' => max(1, Support::int($data['page'] ?? 1, 1)), 'applied_by_member_id' => $member['id'],
-            'signature' => Support::str($data['signature'] ?? ''), 'created_at' => Support::now(),
+            'signature' => $signature, 'created_at' => Support::now(),
         ]);
         if ($document['status'] === 'Draft') Db::update('documents', ['status' => 'Effective', 'effective_at' => Support::now()], 'id = ?', [$document['id']]);
         $this->app->audit('文书用印', 'document', $document['code']);

@@ -11,12 +11,15 @@ final class ProposalService
         $proposal = Db::one('SELECT * FROM proposals WHERE id = ?', [$proposalId]);
         if (!$proposal || !in_array($proposal['status'], ['Voting', 'Review'], true)) return;
         if (empty($result['passed'])) {
+            if ($proposal['type'] === 'Sanction' && $proposal['target_sanction'] === 'Expulsion' && $proposal['target_member_id']) {
+                Db::update('members', ['status' => 'Active'], 'id = ? AND status = ?', [(int) $proposal['target_member_id'], 'Banned']);
+            }
             Db::update('proposals', ['status' => 'Rejected', 'decided_at' => Support::now()], 'id = ?', [$proposalId]);
             return;
         }
         $targetId = $proposal['target_member_id'] ? (int) $proposal['target_member_id'] : 0;
         if ($targetId && $proposal['type'] === 'Sanction') {
-            $status = $proposal['target_sanction'] === 'Expulsion' ? 'Banned' : 'Suspended';
+            $status = $proposal['target_sanction'] === 'Expulsion' ? 'Expelled' : 'Suspended';
             Db::update('members', ['status' => $status], 'id = ?', [$targetId]);
         } elseif ($targetId && $proposal['type'] === 'Recall') {
             // 罢免是解除职务，不附带停权；停权须由纪律程序另行作出。

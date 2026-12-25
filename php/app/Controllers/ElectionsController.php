@@ -68,6 +68,8 @@ final class ElectionsController extends Controller
         $termMonths = !empty($data['termMonths']) ? (int) $data['termMonths'] : null;
         $maxTerms = !empty($data['maxConsecutiveTerms']) ? (int) $data['maxConsecutiveTerms'] : null;
         $incumbentId = null;
+        if ($year < 2000 || $year > 2100) throw new DomainException('年份不合法。');
+        if (Db::exists('elections', 'year = ? AND title = ?', [$year, $title])) throw new DomainException('同年度同名选举已存在。');
 
         if ($kind === 'StandingCommittee') {
             $org = Db::one("SELECT * FROM org_units WHERE code = 'ASSEMBLY_STANDING'");
@@ -101,7 +103,7 @@ final class ElectionsController extends Controller
             $termMonths = $termMonths ?: ($org['term_months'] ? (int) $org['term_months'] : null);
             $maxTerms = $maxTerms ?: ($org['max_consecutive_terms'] ? (int) $org['max_consecutive_terms'] : null);
         }
-        if ($seatCount < 1) throw new DomainException('应选席位至少一席。');
+        if ($seatCount < 1 || $seatCount > 20) throw new DomainException('应选席位应在 1 至 20 之间。');
         $id = Db::insert('elections', [
             'year' => $year, 'title' => $title, 'kind' => $kind, 'org_unit_id' => $orgId,
             'seat_count' => $seatCount, 'term_months' => $termMonths, 'max_consecutive_terms' => $maxTerms,
@@ -128,6 +130,7 @@ final class ElectionsController extends Controller
         if ($isSuccession) {
             if ((int) $election['incumbent_member_id'] !== (int) $member['id']) throw new DomainException('继承选举的候选人只能由原任者指定。');
             if (!$isNomination) throw new DomainException('继承候选人须由原任者提名。');
+            if ((int) $candidate['id'] === (int) $election['incumbent_member_id']) throw new DomainException('原任者不得列为自己的继承候选人。');
         } elseif ((int) $candidate['id'] !== (int) $member['id'] && !Auth::isAdmin((int) $member['id'])) {
             throw new DomainException('只能自荐，或由管理员提名他人。');
         }
@@ -138,6 +141,9 @@ final class ElectionsController extends Controller
             'SELECT COUNT(*) FROM appointments a JOIN roles r ON r.id = a.role_id WHERE a.member_id = ? AND r.code = ?',
             [$candidate['id'], $this->roleCodeFor($election)]
         );
+        if (!empty($election['max_consecutive_terms']) && $prior >= (int) $election['max_consecutive_terms']) {
+            throw new DomainException('该会员已达到本机构连续任职届数上限。');
+        }
         $cid = Db::insert('election_candidates', [
             'election_id' => $election['id'], 'member_id' => $candidate['id'], 'is_nominated' => $isNomination ? 1 : 0,
             'vote_count' => 0, 'prior_terms' => $prior, 'platform' => Support::str($this->app->request->input('platform')), 'created_at' => Support::now(),
@@ -163,26 +169,35 @@ final class ElectionsController extends Controller
         $this->app->requireAdmin();
         $election = $this->find('elections', (int) $id, '选举不存在。');
         if (!in_array($election['status'], ['Preparation', 'Candidates'], true)) throw new DomainException('该选举当前不能开始投票。');
+        if (!empty($election['start_at']) && $election['start_at'] > Support::now()) {
+            throw new DomainException('尚未到选举公告所定的投票开始时间。');
+        }
         $candidates = Db::all('SELECT * FROM election_candidates WHERE election_id = ?', [$election['id']]);
-        $minimum = in_array($election['kind'], ['PresidentSuccessor', 'ViceSuccessor'], true) ? 3 : 1;
+        $minimum = in_array($election['kind'], ['PresidentSuccessor', 'ViceSuccessor'], true)
+            ? 3 : max(2, (int) $election['seat_count']);
         if (count($candidates) < $minimum) throw new DomainException("候选人不足，至少需要 {$minimum} 名。");
+        foreach ($candidates as $candidate) {
+            $status = Db::val('SELECT status FROM members WHERE id = ?', [$candidate['member_id']]);
+            if ($status !== 'Active') throw new DomainException('候选人中有人已非现任会员，请先调整名单。');
+        }
         $data = $this->app->request->body;
         $deadline = $this->dateTime($data['deadline'] ?? null);
         if (!$deadline || $deadline <= Support::now()) throw new DomainException('请选择晚于当前时间的投票截止时间。');
-        $scope = Support::str($data['scope'] ?? 'AllMembers');
-        if (!in_array($scope, ['AllMembers', 'OrgUnit', 'OrgUnitTree', 'RoleCode'], true)) throw new DomainException('投票范围无效。');
-        $threshold = Support::str($data['threshold'] ?? 'SimpleMajority');
-        if (!in_array($threshold, ['SimpleMajority', 'TwoThirds', 'Unanimous'], true)) throw new DomainException('表决门槛无效。');
-        $orgId = !empty($data['orgUnitId']) ? (int) $data['orgUnitId'] : null;
-        $eligible = count(Auth::eligibleIds(['scope' => $scope, 'org_unit_id' => $orgId, 'role_code' => '']));
+        // Article 185 fixes elections to a secret, all-member ballot with a
+        // strict-majority turnout; request fields cannot narrow that franchise.
+        $scope = 'AllMembers';
+        $threshold = 'SimpleMajority';
+        $orgId = null;
+        $quorum = 0.5;
+        $eligible = count(Auth::eligibleIds(['scope' => $scope, 'org_unit_id' => null, 'role_code' => '']));
         Db::begin();
         try {
             $voteId = Db::insert('votes', [
                 'title' => $election['title'], 'description' => '选举表决：' . $election['title'],
-                'type' => 'Election', 'status' => 'Active', 'is_anonymous' => 0,
-                'threshold' => Support::str($data['threshold'] ?? 'SimpleMajority'),
+                'type' => 'Election', 'status' => 'Active', 'is_anonymous' => 1,
+                'threshold' => $threshold,
                 'scope' => $scope, 'org_unit_id' => $orgId, 'role_code' => '',
-                'quorum_ratio' => Support::float($data['quorumRatio'] ?? 0.5, 0.5), 'initiated_by_member_id' => $this->app->member['id'],
+                'quorum_ratio' => $quorum, 'initiated_by_member_id' => $this->app->member['id'],
                 'deadline' => $deadline, 'closed_at' => null, 'related_type' => 'election', 'related_id' => $election['id'],
                 'total_eligible' => $eligible, 'result_summary' => '', 'created_at' => Support::now(),
             ]);

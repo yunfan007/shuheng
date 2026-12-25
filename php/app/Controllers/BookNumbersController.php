@@ -57,6 +57,11 @@ final class BookNumbersController extends Controller
         if ($title === '') throw new DomainException('书名不能为空。');
         $wordCount = Support::int($data['wordCount'] ?? 0);
         if ($wordCount <= 0) throw new DomainException('字数必须大于零。');
+        $currentYear = (int) date('Y');
+        $firstPrintYear = Support::int($data['firstPrintYear'] ?? $currentYear, $currentYear);
+        if ($firstPrintYear < 1900 || $firstPrintYear > $currentYear + 1) {
+            throw new DomainException('首印年份不合法。');
+        }
         $orgId = Support::int($data['applicantOrgUnitId'] ?? 0);
         $org = $this->requireOrg($orgId);
         if (!$org['is_active']) throw new DomainException('申请机关已停用。');
@@ -77,7 +82,7 @@ final class BookNumbersController extends Controller
             $id = Db::insert('book_numbers', [
                 'number' => $number, 'language_code' => $langCode, 'content_code' => $contentCode, 'year' => $year,
                 'serial' => $serial, 'title' => $title, 'language' => $lang['label'], 'category' => $content['label'],
-                'word_count' => $wordCount, 'first_print_year' => Support::int($data['firstPrintYear'] ?? $year, $year),
+                'word_count' => $wordCount, 'first_print_year' => $firstPrintYear,
                 'applicant_org_unit_id' => $org['id'], 'applicant_member_id' => $member['id'], 'status' => 'Allocated',
                 'allocated_at' => Support::now(), 'deadline' => Support::addWorkdays(Support::now(), max(1, min(60, (int) Db::val('SELECT value FROM settings WHERE key = ?', ['book.sla_workdays']) ?: 30))),
                 'note' => Support::str($data['note'] ?? ''), 'created_at' => Support::now(),

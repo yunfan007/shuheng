@@ -59,8 +59,10 @@ final class VotesController extends Controller
         $vote['eligible_count'] = $eligibleCount;
         $vote['total_eligible'] = (int) $vote['total_eligible'] ?: $eligibleCount;
         $vote['cast'] = array_sum(array_map(fn ($o) => (int) $o['count'], $options));
-        $vote['can_vote'] = $vote['status'] === 'Active' && in_array((int) $member['id'], $eligible, true);
         $vote['my_option_id'] = Db::val('SELECT option_id FROM vote_ballots WHERE vote_id = ? AND member_id = ?', [$vote['id'], $member['id']]);
+        $vote['can_vote'] = $vote['status'] === 'Active'
+            && in_array((int) $member['id'], $eligible, true)
+            && $vote['my_option_id'] === null;
         $vote['status_label'] = Labels::of($vote['status']);
         return $this->ok($vote);
     }
@@ -79,15 +81,29 @@ final class VotesController extends Controller
             $hours = max(1, min(720, (int) Db::val('SELECT value FROM settings WHERE key = ?', ['vote.default_hours'])));
             $deadline = Support::afterMinutes(($hours > 0 ? $hours : 72) * 60);
         }
+        if (!in_array($type, ['Assembly', 'OrgUnit', 'Recall', 'Assent', 'Confidence', 'Proposal'], true)) {
+            throw new DomainException('表决类型无效；选举须从选举模块发起。');
+        }
         if ($deadline <= Support::now()) throw new DomainException('截止时间应晚于当前时间。');
         if (!in_array($threshold, ['SimpleMajority', 'TwoThirds', 'Unanimous'], true)) throw new DomainException('表决门槛无效。');
         if (!in_array($scope, ['AllMembers', 'OrgUnit', 'OrgUnitTree', 'RoleCode'], true)) throw new DomainException('投票范围无效。');
         if ($type === 'Assembly' && $scope !== 'AllMembers') throw new DomainException('全体会员大会表决必须是线上全员投票。');
         $orgId = !empty($data['orgUnitId']) ? (int) $data['orgUnitId'] : null;
         $roleCode = Support::str($data['roleCode'] ?? '');
+        if ($scope === 'AllMembers' && $orgId !== null) throw new DomainException('全员投票不隶属于某一机关。');
         if (in_array($scope, ['OrgUnit', 'OrgUnitTree'], true) && !$orgId) throw new DomainException('请选择投票机关。');
         if ($scope === 'RoleCode' && $roleCode === '') throw new DomainException('请选择投票职务。');
-        $quorum = max(0.0, min(1.0, Support::float($data['quorumRatio'] ?? 0, 0)));
+        $quorum = Support::float($data['quorumRatio'] ?? 0, 0);
+        if ($quorum < 0 || $quorum > 1) throw new DomainException('法定人数比例应在 0 至 1 之间。');
+        if (in_array($scope, ['OrgUnit', 'OrgUnitTree'], true)) {
+            $org = Db::one('SELECT * FROM org_units WHERE id = ? AND is_active = 1', [$orgId]);
+            if (!$org || in_array($org['type'], ['Assembly', 'StandingCommittee', 'AuditBoard'], true)) {
+                throw new DomainException('请选择有效的常设业务机关；大会、常委会与审计席请使用全员投票。');
+            }
+        }
+        if ($scope === 'RoleCode' && !Db::exists('roles', 'code = ?', [$roleCode])) {
+            throw new DomainException('请选择有效的投票职务范围。');
+        }
         $totalEligible = count(Auth::eligibleIds(['scope' => $scope, 'org_unit_id' => $orgId, 'role_code' => $roleCode]));
         $voteId = Db::insert('votes', [
             'title' => $title, 'description' => Support::str($data['description'] ?? ''), 'type' => $type,
@@ -151,6 +167,10 @@ final class VotesController extends Controller
         if ($vote['related_type'] === 'election' && $vote['related_id']) {
             Db::update('elections', ['status' => 'Cancelled'], 'id = ?', [$vote['related_id']]);
         }
+        if ($vote['related_type'] === 'proposal' && $vote['related_id']) {
+            Db::update('proposals', ['status' => 'Review', 'vote_id' => null],
+                'id = ? AND status = ?', [$vote['related_id'], 'Voting']);
+        }
         if ($vote['related_type'] === 'discipline' && $vote['related_id']) {
             $case = Db::one('SELECT * FROM discipline_cases WHERE id = ?', [$vote['related_id']]);
             if ($case && $case['status'] === 'Decided') Db::update('members', ['status' => 'Active'], 'id = ?', [$case['subject_member_id']]);
@@ -167,6 +187,9 @@ final class VotesController extends Controller
         foreach ($options as $option) {
             $counts[$option['id']] = (int) Db::val('SELECT COUNT(*) FROM vote_ballots WHERE vote_id = ? AND option_id = ?', [$vote['id'], $option['id']]);
         }
+        // 表决开启后若有会员离开，仍保留开启时的选民快照，
+        // 避免已投票数超过应投票人数；只有当前选民规模确实增长时，
+        // 才把新增的合格选民计入。
         $eligible = max((int) $vote['total_eligible'], count(Auth::eligibleIds($vote)));
         if ($vote['type'] === 'Election' || $vote['related_type'] === 'election') {
             $approve = array_sum($counts);

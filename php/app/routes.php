@@ -32,6 +32,12 @@ use Shuheng\Controllers\VotesController;
  * 路由表。静态段必须排在 {id} 之前，避免 roles、types、mine 被当成编号。
  */
 return [
+    ...(require __DIR__ . '/wallet_routes.php'),
+    ['GET', '/charter', [Shuheng\Controllers\CharterController::class, 'catalog']],
+    ['GET', '/charter/records', [Shuheng\Controllers\CharterController::class, 'index']],
+    ['POST', '/charter/records', [Shuheng\Controllers\CharterController::class, 'store']],
+    ['GET', '/charter/records/{id}', [Shuheng\Controllers\CharterController::class, 'show']],
+    ['POST', '/charter/records/{id}/actions', [Shuheng\Controllers\CharterController::class, 'act']],
     ['GET', '/health', [SystemController::class, 'health']],
 
     ['POST', '/auth/login', [AuthController::class, 'login']],

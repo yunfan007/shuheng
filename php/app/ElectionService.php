@@ -42,13 +42,38 @@ final class ElectionService
         usort($results, fn ($a, $b) => [$b['votes'], $a['candidateId']] <=> [$a['votes'], $b['candidateId']]);
         $seatCount = max(1, (int) $election['seat_count']);
         $winners = array_slice($results, 0, $seatCount);
+        $tieAtCutoff = count($results) > $seatCount
+            && (int) $results[$seatCount - 1]['votes'] === (int) $results[$seatCount]['votes'];
+
+        // 未达到法定人数或当选临界线同票都不是最终结果；
+        // 保留候选人、清除旧表决结果并留下重新投票窗口，
+        // 以完成纲要要求的第二轮投票。
+        if (empty($voteResult['quorumMet']) || $tieAtCutoff) {
+            $rerunBy = Support::afterMinutes($tieAtCutoff ? 7 * 24 * 60 : 15 * 24 * 60);
+            $payload = [
+                'result' => $results, 'winners' => [], 'tally' => $voteResult,
+                'tieAtCutoff' => $tieAtCutoff, 'rerunBy' => $rerunBy,
+                'finalizedAt' => Support::now(),
+            ];
+            Db::update('elections', [
+                'status' => 'Candidates', 'vote_id' => null,
+                'deadline' => $rerunBy, 'result_json' => Support::encodeJson($payload),
+                'result_applied_at' => null,
+            ], 'id = ?', [$electionId]);
+            $summary = $tieAtCutoff
+                ? "第 {$seatCount} 席出现同票，须在七日内另行复选，本次不作任命。"
+                : '未达最低有效投票人数，选举无效，须在十五日内重行投票。';
+            if (!empty($election['vote_id'])) {
+                Db::update('votes', ['result_summary' => $summary], 'id = ?', [$election['vote_id']]);
+            }
+            return;
+        }
         $payload = ['result' => $results, 'winners' => $winners, 'tally' => $voteResult, 'finalizedAt' => Support::now()];
         Db::update('elections', [
             'status' => 'Completed', 'result_json' => Support::encodeJson($payload), 'result_applied_at' => null,
         ], 'id = ?', [$electionId]);
 
-        // 未达法定人数时只保留计票结果，不产生继承人，也不改写任何任职。
-        if (empty($voteResult['quorumMet']) || !$winners) return;
+        if (!$winners) return;
 
         if (in_array($election['kind'], ['PresidentSuccessor', 'ViceSuccessor'], true)) {
             $heir = $winners[0]['memberId'] ?? null;

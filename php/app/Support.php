@@ -11,6 +11,15 @@ class NotFoundException extends \RuntimeException {}
 class ForbiddenException extends \RuntimeException {}
 class UnauthorizedException extends \RuntimeException {}
 
+/** 请求触发限流时抛出；retryAfter 为建议重试的秒数，写入 Retry-After 响应头。 */
+class RateLimitException extends \RuntimeException
+{
+    public function __construct(string $message, public readonly int $retryAfter = 60)
+    {
+        parent::__construct($message);
+    }
+}
+
 /**
  * 通用工具。PHP 版不依赖框架，所有控制器共享这里的日期、JSON、命名转换、
  * TOTP、金额大写、文件与口令工具。

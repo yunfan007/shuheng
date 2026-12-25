@@ -19,7 +19,7 @@ final class CertificationsController extends Controller
     public function index(): Response
     {
         $this->app->requireMember();
-        $certs = Db::all('SELECT * FROM certifications ORDER BY category, id');
+        $certs = Db::all('SELECT * FROM certifications WHERE is_active = 1 ORDER BY category, id');
         foreach ($certs as &$cert) {
             $cert['levels'] = Db::all('SELECT * FROM certification_levels WHERE certification_id = ? ORDER BY rank', [$cert['id']]);
             $cert['subjects'] = Db::all('SELECT * FROM certification_subjects WHERE certification_id = ? ORDER BY id', [$cert['id']]);
@@ -47,11 +47,25 @@ final class CertificationsController extends Controller
             if (isset($seen[$level['rank']])) throw new DomainException('等级序号不能重复。');
             $seen[$level['rank']] = $level['name'];
             $level['validMonths'] = max(1, Support::int($level['validMonths'] ?? 36, 36));
-            $level['passScore'] = max(0, min(100, Support::int($level['passScore'] ?? 96, 96)));
+            $level['passScore'] = Support::int($level['passScore'] ?? 96, 96);
+            if ($level['passScore'] <= 0 || $level['passScore'] > 100) throw new DomainException('及格分必须在 1 至 100 之间。');
         }
         foreach ($levels as $level) {
             if ($level['prerequisiteLevel'] !== '' && !in_array($level['prerequisiteLevel'], $seen, true)) {
                 throw new DomainException('前置级别必须是本认证已定义的等级。');
+            }
+        }
+        $prerequisites = [];
+        foreach ($levels as $level) {
+            if ($level['prerequisiteLevel'] !== '') $prerequisites[$level['name']] = $level['prerequisiteLevel'];
+        }
+        foreach (array_keys($prerequisites) as $name) {
+            $seenChain = [];
+            $cursor = $name;
+            while (isset($prerequisites[$cursor])) {
+                if (isset($seenChain[$cursor])) throw new DomainException('认证级别前置关系不能形成循环。');
+                $seenChain[$cursor] = true;
+                $cursor = $prerequisites[$cursor];
             }
         }
         Db::begin();
@@ -107,6 +121,7 @@ final class CertificationsController extends Controller
         $member = $this->find('members', Support::int($data['memberId'] ?? 0), '持证人不存在。');
         if (!in_array($member['status'], ['Active'], true)) throw new DomainException('只能向在册会员核发证书。');
         $cert = $this->find('certifications', Support::int($data['certificationId'] ?? 0), '认证项目不存在。');
+        if ((int) $cert['is_active'] !== 1) throw new DomainException('认证项目已停用。');
         $rank = Support::int($data['levelRank'] ?? 0);
         $level = Db::one('SELECT * FROM certification_levels WHERE certification_id = ? AND rank = ?', [$cert['id'], $rank]);
         if (!$level) throw new DomainException('认证级别不存在。');
@@ -133,7 +148,7 @@ final class CertificationsController extends Controller
     {
         $this->app->requireAdmin();
         $holder = $this->find('certification_holders', (int) $id, '证书记录不存在。');
-        if (in_array($holder['status'], ['Revoked'], true)) throw new DomainException('已撤销证书不能换发。');
+        if (in_array($holder['status'], ['Revoked', 'Suspended'], true)) throw new DomainException('已撤销或暂停证书不能直接换发。');
         $level = $this->find('certification_levels', (int) $holder['level_id'], '认证级别不存在。');
         $base = $holder['expires_at'] !== '' && $holder['expires_at'] > Support::now() ? $holder['expires_at'] : Support::now();
         Db::update('certification_holders', [
@@ -163,6 +178,7 @@ final class CertificationsController extends Controller
         if ($holder['status'] !== 'Suspended') throw new DomainException('只有暂停证书可以恢复。');
         if ($holder['expires_at'] < Support::now()) throw new DomainException('证书已过期，请先换发。');
         Db::update('certification_holders', ['status' => 'Valid', 'status_reason' => ''], 'id = ?', [$holder['id']]);
+        $this->app->audit('恢复证书', 'certification', $holder['certificate_no']);
         return $this->ok(['ok' => true]);
     }
 
@@ -195,7 +211,7 @@ final class CertificationsController extends Controller
         $reason = $holder['status'] === 'Revoked' ? '证书已撤销' : ($holder['status'] === 'Suspended' ? '证书已暂停' : ($expired ? '证书已过期' : '在有效期内'));
         return $this->ok([
             'valid' => $valid, 'reason' => $reason, 'certification' => $holder['certification'],
-            'level' => $holder['level'], 'holder' => $holder['holder_name'], 'expiresAt' => $holder['expires_at'],
+            'level' => $holder['level'],
         ]);
     }
 

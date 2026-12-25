@@ -17,17 +17,22 @@ use Shuheng\Support;
 final class MembersController extends Controller
 {
     private const CATEGORY = ['Client', 'Escort', 'Institutional'];
+    // 通讯录只查展示字段。即使是管理员，也绝不能经由会员接口读取口令散列或 TOTP 密钥。
+    private const PUBLIC_FIELDS = 'm.id, m.handle, m.nickname, m.display_name, m.org_unit_id, m.category, m.status, m.joined_at';
+    private const PRIVATE_FIELDS = ', m.email, m.contact, m.last_login_at, m.totp_enabled';
 
     public function index(): Response
     {
-        $this->app->requireMember();
+        $viewer = $this->app->requireMember();
+        $admin = Auth::isAdmin((int) $viewer['id']);
+        $fields = self::PUBLIC_FIELDS . ($admin ? self::PRIVATE_FIELDS : '');
         [$page, $size, $offset] = Support::page($this->app->request->int('page', 1), $this->app->request->int('pageSize', 20));
         $where = ['1=1'];
         $params = [];
         $q = Support::str($this->app->request->query('q'));
         if ($q !== '') {
-            $where[] = '(m.handle LIKE ? OR m.display_name LIKE ? OR m.email LIKE ?)';
-            array_push($params, "%{$q}%", "%{$q}%", "%{$q}%");
+            $where[] = $admin ? '(m.handle LIKE ? OR m.display_name LIKE ? OR m.email LIKE ?)' : '(m.handle LIKE ? OR m.display_name LIKE ?)';
+            array_push($params, ...array_fill(0, $admin ? 3 : 2, "%{$q}%"));
         }
         $status = Support::str($this->app->request->query('status'));
         if ($status !== '') { $where[] = 'm.status = ?'; $params[] = $status; }
@@ -39,7 +44,7 @@ final class MembersController extends Controller
         $sqlWhere = implode(' AND ', $where);
         $total = Db::count('members m', $sqlWhere, $params);
         $rows = Db::all(
-            "SELECT m.*, o.name AS org_unit_name FROM members m LEFT JOIN org_units o ON o.id = m.org_unit_id
+            "SELECT {$fields}, o.name AS org_unit_name FROM members m LEFT JOIN org_units o ON o.id = m.org_unit_id
              WHERE {$sqlWhere} ORDER BY m.id DESC LIMIT {$size} OFFSET {$offset}",
             $params
         );
@@ -58,8 +63,11 @@ final class MembersController extends Controller
 
     public function show(string $id): Response
     {
-        $this->app->requireMember();
-        $member = $this->find('members', (int) $id, '会员不存在。');
+        $viewer = (int) $this->app->requireMember()['id'];
+        $private = $viewer === (int) $id || Auth::isAdmin($viewer);
+        $fields = self::PUBLIC_FIELDS . ($private ? self::PRIVATE_FIELDS : '');
+        $member = Db::one("SELECT {$fields} FROM members m WHERE m.id = ?", [(int) $id]);
+        if (!$member) throw new \Shuheng\NotFoundException('会员不存在。');
         $member['org_unit'] = $this->orgName($member['org_unit_id']);
         $member['category_label'] = Labels::of($member['category']);
         $member['status_label'] = Labels::of($member['status']);
@@ -128,8 +136,8 @@ final class MembersController extends Controller
         $category = $this->normalizeCategory($data['category'] ?? $member['category']);
         $orgId = $this->validateOrgForCategory($category, $data['orgUnitId'] ?? $member['org_unit_id']);
         $status = Support::str($data['status'] ?? $member['status']);
-        if (!in_array($status, ['Active', 'Suspended'], true)) {
-            if ($status !== $member['status']) throw new DomainException('封禁、除名须经纪律与全体会员表决，不能在此直接变更。');
+        if ($status !== $member['status'] && (!in_array($member['status'], ['Active', 'Suspended'], true) || !in_array($status, ['Active', 'Suspended'], true))) {
+            throw new DomainException('入会、封禁、除名及其恢复须经对应程序，不能在此直接变更。');
         }
         // 选举、继承或中央工作局席位持有人，其类别、机关归属与在册状态只能通过选举/继承/纪律程序变更。
         $protectedSeat = Db::existsSql(
@@ -164,8 +172,8 @@ final class MembersController extends Controller
                AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?) LIMIT 1",
             [$member['id'], Support::now()]
         );
-        if ($holdsBureauSeat && (int) $admin['id'] !== (int) $member['id'] && !Auth::isFounder((int) $admin['id'])) {
-            throw new DomainException('中央工作局成员的口令只能由本人或会长重置。');
+        if (($holdsBureauSeat || Auth::canIssueCards((int) $member['id'])) && (int) $admin['id'] !== (int) $member['id'] && !Auth::isFounder((int) $admin['id'])) {
+            throw new DomainException('中央工作局成员与发卡人员的口令只能由本人或会长重置。');
         }
         $temporary = 'DF-' . strtoupper(bin2hex(random_bytes(4)));
         Db::update('members', [
@@ -187,6 +195,13 @@ final class MembersController extends Controller
         if ($member['status'] !== 'Active') throw new DomainException('只有在册会员可获任命。');
         if ($member['category'] !== 'Institutional') throw new DomainException('普通会员与护航人员不加入机关，不能任命机关职务。');
         if (!$org) throw new DomainException('机关职务必须指定机关。');
+        if (!Auth::canManage((int) $admin['id'], $orgId)) {
+            throw new DomainException('只能在本人管辖机关内任命职务。');
+        }
+        // 财务职务虽非行政职务，却与系统管理员一样具备全会发卡权，只能由会长授予。
+        if (in_array($role['code'] ?? '', ['FINANCE', 'SYSTEM_ADMIN'], true) && !Auth::isFounder((int) $admin['id'])) {
+            throw new DomainException('财务与系统管理员职务只能由会长授予。');
+        }
         if (!$this->roleFitsOrg($role['code'], $org)) throw new DomainException('该职务不能设于此机关。');
         if (in_array($org['selection_mode'], ['Elected', 'Succession'], true)) {
             throw new DomainException('该机关席位由选举或继承产生，不能通过普通任命进入；请走选举或继承程序。');
@@ -222,6 +237,15 @@ final class MembersController extends Controller
         }
         if ($isSeat) throw new DomainException('选举或继承席位不得普通免职，须走罢免、改选或继承程序。');
         if (!empty($appointment['revoked_at'])) throw new DomainException('该任职已撤销。');
+        if (in_array($role['code'] ?? '', ['FINANCE', 'SYSTEM_ADMIN'], true) && !Auth::isFounder((int) $admin['id'])) {
+            throw new DomainException('财务与系统管理员职务只能由会长撤销。');
+        }
+        if (!empty($appointment['org_unit_id']) && !Auth::canManage((int) $admin['id'], (int) $appointment['org_unit_id'])) {
+            throw new DomainException('只能免去本人管辖机关内的职务。');
+        }
+        if (empty($appointment['org_unit_id']) && !Auth::isFounder((int) $admin['id'])) {
+            throw new DomainException('全会性职务只能由会长免去。');
+        }
         Db::update('appointments', ['revoked_at' => Support::now(), 'end_at' => Support::now()], 'id = ?', [$appointment['id']]);
         $this->app->audit('免去职务', 'member', ($role['name'] ?? '职务') . " @ {$org}");
         return $this->ok(['ok' => true]);
@@ -256,6 +280,8 @@ final class MembersController extends Controller
             'COMMITTEE_MEMBER' => $org['code'] === 'COMMITTEE',
             'SECRETARY' => $org['code'] === 'SECRETARIAT',
             'BUREAU_STAFF' => $org['code'] === 'BUREAU_OFFICE',
+            'SYSTEM_ADMIN' => $org['code'] === 'BUREAU_OFFICE',
+            'FINANCE' => in_array($org['code'], ['BUREAU_OFFICE', 'SECRETARIAT'], true),
             'CORPS_LEADER' => $org['type'] === 'Corps',
             'AGENCY_DIRECTOR' => $org['type'] === 'Agency',
             'MEMBER' => false,

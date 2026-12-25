@@ -43,6 +43,11 @@ final class Db
         }
         require_once SHUHENG_ROOT . '/database/judicial_seed.php';
         seed_judicial(self::$pdo);
+        foreach (['wallet', 'charter'] as $module) {
+            $sql = file_get_contents(SHUHENG_ROOT . '/database/' . $module . '.sql');
+            if ($sql === false) throw new \RuntimeException("缺少 {$module} 数据库结构文件。");
+            self::$pdo->exec($sql);
+        }
 
         if ($fresh) @chmod($path, 0660);
         return self::$pdo;
@@ -114,6 +119,21 @@ final class Db
         return self::val($sql, $params) !== null;
     }
 
+    /** 由最外层负责提交；内层异常交给调用方统一回滚，不能提前提交已占用的卡或票据。 */
+    public static function transaction(callable $operation): mixed
+    {
+        if (self::pdo()->inTransaction()) return $operation();
+        self::begin();
+        try {
+            $result = $operation();
+            self::commit();
+            return $result;
+        } catch (\Throwable $e) {
+            self::rollback();
+            throw $e;
+        }
+    }
+
     public static function begin(): void
     {
         if (!self::pdo()->inTransaction()) self::pdo()->beginTransaction();
@@ -138,31 +158,16 @@ final class Sequence
     public static function next(string $prefix, int $year): string
     {
         $scope = strtoupper($prefix) . '-' . $year . '-';
-        Db::begin();
-        try {
-            $row = Db::one('SELECT value FROM sequences WHERE scope = ?', [$scope]);
-            $next = ($row ? (int) $row['value'] : 0) + 1;
-            if ($row) {
-                Db::update('sequences', ['value' => $next], 'scope = ?', [$scope]);
-            } else {
-                Db::insert('sequences', ['scope' => $scope, 'value' => $next]);
-            }
-            Db::commit();
-            return Support::code($prefix, $year, $next);
-        } catch (\Throwable $e) {
-            Db::rollback();
-            throw $e;
-        }
+        // 单条语句完成取号，不提交调用方的事务。回滚业务时，票据号也一起回滚。
+        $next = Db::val('INSERT INTO sequences(scope, value) VALUES (?, 1)
+            ON CONFLICT(scope) DO UPDATE SET value = value + 1 RETURNING value', [$scope]);
+        return Support::code($prefix, $year, (int) $next);
     }
 
     public static function ensureAtLeast(string $prefix, int $year, int $value): void
     {
         $scope = strtoupper($prefix) . '-' . $year . '-';
-        $row = Db::one('SELECT value FROM sequences WHERE scope = ?', [$scope]);
-        if (!$row) {
-            Db::insert('sequences', ['scope' => $scope, 'value' => $value]);
-        } elseif ((int) $row['value'] < $value) {
-            Db::update('sequences', ['value' => $value], 'scope = ?', [$scope]);
-        }
+        Db::run('INSERT INTO sequences(scope, value) VALUES (?, ?)
+            ON CONFLICT(scope) DO UPDATE SET value = MAX(value, excluded.value)', [$scope, $value]);
     }
 }

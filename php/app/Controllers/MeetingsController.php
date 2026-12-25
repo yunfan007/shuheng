@@ -75,8 +75,14 @@ final class MeetingsController extends Controller
         $title = Support::str($data['title'] ?? '');
         if ($title === '') throw new DomainException('会议标题不能为空。');
         $orgId = Support::int($data['orgUnitId'] ?? 0);
-        if ($orgId) $this->requireOrg($orgId);
+        if (!$orgId) throw new DomainException('会议必须指定所属机关。');
+        $org = $this->requireOrg($orgId);
+        if (in_array($org['type'], ['Assembly', 'StandingCommittee', 'AuditBoard'], true)) {
+            throw new DomainException('大会、常委会与审计席不设日常会议场所；大会职权请使用全员表决。');
+        }
+        if (!Auth::canManage((int) $member['id'], $orgId)) throw new \Shuheng\ForbiddenException('仅机关管理员可召集会议。');
         $scheduled = Support::str($data['scheduledAt'] ?? '') ?: Support::now();
+        if ($scheduled < Support::now()) throw new DomainException('会议时间不得早于当前时间。');
         $id = Db::insert('meetings', [
             'title' => $title, 'description' => Support::str($data['description'] ?? ''),
             'org_unit_id' => $orgId ?: null, 'host_id' => $member['id'], 'status' => 'Scheduled',
@@ -117,6 +123,7 @@ final class MeetingsController extends Controller
         $meeting = $this->find('meetings', (int) $id, '会议不存在。');
         if (!$this->canHost($meeting, $member)) throw new \Shuheng\ForbiddenException('只有召集人可以宣布开会。');
         if ($meeting['status'] !== 'Scheduled') throw new DomainException('只有待召开会议可以开始。');
+        if ($meeting['scheduled_at'] > Support::now()) throw new DomainException('会议尚未到预定时间，不能提前召开。');
         Db::update('meetings', ['status' => 'Active', 'started_at' => Support::now()], 'id = ?', [$meeting['id']]);
         $this->app->audit('宣布开会', 'meeting', $meeting['title']);
         return $this->ok(['ok' => true]);
@@ -164,6 +171,7 @@ final class MeetingsController extends Controller
         $member = $this->app->requireMember();
         $meeting = $this->find('meetings', (int) $id, '会议不存在。');
         if (!$this->canHost($meeting, $member)) throw new \Shuheng\ForbiddenException('只有召集人可以管理禁言。');
+        if ($meeting['status'] !== 'Active') throw new DomainException('会议未在进行中，不能管理发言秩序。');
         $participant = Db::one('SELECT * FROM meeting_participants WHERE meeting_id = ? AND member_id = ?', [$meeting['id'], (int) $memberId]);
         if (!$participant) throw new \Shuheng\NotFoundException('该会员不在会议中。');
         if ((int) $participant['is_host'] === 1) throw new DomainException('不能禁言召集人。');
@@ -184,16 +192,17 @@ final class MeetingsController extends Controller
 
     private function canView(array $meeting, array $member): bool
     {
-        if (Auth::isAdmin((int) $member['id'])) return true;
         if ((int) $meeting['host_id'] === (int) $member['id']) return true;
         if (Db::exists('meeting_participants', 'meeting_id = ? AND member_id = ?', [$meeting['id'], $member['id']])) return true;
         if (!$meeting['org_unit_id']) return true;
-        return (int) $member['org_unit_id'] === (int) $meeting['org_unit_id'];
+        return in_array((int) $meeting['org_unit_id'], Auth::managedScope((int) $member['id']), true)
+            || (int) $member['org_unit_id'] === (int) $meeting['org_unit_id'];
     }
 
     private function canHost(array $meeting, array $member): bool
     {
-        if ((int) $meeting['host_id'] === (int) $member['id'] || Auth::isAdmin((int) $member['id'])) return true;
+        if (($member['status'] ?? '') !== 'Active') return false;
+        if ((int) $meeting['host_id'] === (int) $member['id']) return true;
         return $meeting['org_unit_id'] && Auth::canManage((int) $member['id'], (int) $meeting['org_unit_id']);
     }
 

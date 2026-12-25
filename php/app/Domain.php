@@ -93,7 +93,11 @@ final class VoteRules
         $abstain = (int) ($counts['abstain'] ?? 0);
         $cast = $approve + $oppose + $abstain;
         $turnout = $eligible > 0 ? round($cast / $eligible, 4) : 0.0;
-        $required = $quorumRatio <= 0 ? 0 : (int) ceil($eligible * $quorumRatio);
+        $quorumRatio = max(0.0, min(1.0, $quorumRatio));
+        // "过半数出席" is strict: with four eligible members, two votes do
+        // 不构成法定人数。其他配置比例按最小值向上取整。
+        $required = $quorumRatio <= 0 ? 0
+            : (abs($quorumRatio - 0.5) < 0.000001 ? intdiv($eligible, 2) + 1 : (int) ceil($eligible * $quorumRatio));
         $quorumMet = $cast >= $required;
         $valid = $approve + $oppose;
         $ratio = $valid > 0 ? round($approve / $valid, 4) : 0.0;
@@ -102,7 +106,7 @@ final class VoteRules
         if ($passed) {
             $passed = match ($threshold) {
                 'TwoThirds' => $approve * 3 >= $valid * 2,
-                'Unanimous' => $oppose === 0,
+                'Unanimous' => $oppose === 0 && $abstain === 0 && $approve > 0,
                 default => $approve > $oppose,
             };
         }

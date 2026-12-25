@@ -152,9 +152,10 @@ final class LegalController extends Controller
         $this->app->requireAdmin();
         $doc = $this->find('legal_documents', (int) $id, '制度文书不存在。');
         if ($doc['status'] !== 'Published') throw new DomainException('只有已公布的制度可以暂停施行。');
-        Db::update('legal_documents', ['status' => 'Suspended'], 'id = ?', [$doc['id']]);
         $reason = Support::str($this->app->request->input('reason'));
-        $this->app->audit('暂停制度施行', 'legal', $doc['title'] . ($reason !== '' ? "；理由：{$reason}" : ''));
+        if ($reason === '') throw new DomainException('暂停施行须说明理由。');
+        Db::update('legal_documents', ['status' => 'Suspended'], 'id = ?', [$doc['id']]);
+        $this->app->audit('暂停制度施行', 'legal', $doc['title'] . "；理由：{$reason}");
         return $this->ok(['ok' => true]);
     }
 
@@ -173,9 +174,10 @@ final class LegalController extends Controller
         $this->app->requireAdmin();
         $doc = $this->find('legal_documents', (int) $id, '制度文书不存在。');
         if (!in_array($doc['status'], ['Published', 'Suspended'], true)) throw new DomainException('只有已公布或暂停施行的制度可以废止。');
-        Db::update('legal_documents', ['status' => 'Repealed', 'repealed_at' => Support::now()], 'id = ?', [$doc['id']]);
         $reason = Support::str($this->app->request->input('reason'));
-        $this->app->audit('废止制度', 'legal', $doc['title'] . ($reason !== '' ? "；理由：{$reason}" : ''));
+        if ($reason === '') throw new DomainException('废止制度必须说明理由。');
+        Db::update('legal_documents', ['status' => 'Repealed', 'repealed_at' => Support::now()], 'id = ?', [$doc['id']]);
+        $this->app->audit('废止制度', 'legal', $doc['title'] . "；理由：{$reason}");
         return $this->ok(['ok' => true]);
     }
 
@@ -185,13 +187,20 @@ final class LegalController extends Controller
         $q = Support::str($this->app->request->query('q'));
         $limit = max(1, min(50, $this->app->request->int('limit', 20)));
         if (mb_strlen($q) < 2) return $this->ok([]);
-        $rows = Db::all(
-            "SELECT a.id, a.document_id, a.article_number, a.heading, a.text, d.title AS document, d.doc_number
-             FROM legal_articles a JOIN legal_documents d ON d.id = a.document_id
-             WHERE d.status IN ('Published','Suspended') AND (a.text LIKE ? OR a.heading LIKE ? OR d.title LIKE ?)
-             ORDER BY d.id DESC, a.order_index LIMIT {$limit}",
-            ["%{$q}%", "%{$q}%", "%{$q}%"]
-        );
+        $digits = preg_replace('/[^0-9]/', '', $q) ?? '';
+        $isArticleNumber = ctype_digit($q) || str_starts_with($q, '第');
+        $rows = $isArticleNumber && $digits !== ''
+            ? Db::all(
+                "SELECT a.id, a.document_id, a.article_number, a.heading, a.text, d.title AS document, d.doc_number
+                 FROM legal_articles a JOIN legal_documents d ON d.id = a.document_id
+                 WHERE d.status IN ('Published','Suspended') AND a.article_number = ?
+                 ORDER BY d.id DESC, a.order_index LIMIT {$limit}", [(int) $digits])
+            : Db::all(
+                "SELECT a.id, a.document_id, a.article_number, a.heading, a.text, d.title AS document, d.doc_number
+                 FROM legal_articles a JOIN legal_documents d ON d.id = a.document_id
+                 WHERE d.status IN ('Published','Suspended') AND (a.text LIKE ? OR a.heading LIKE ? OR d.title LIKE ?)
+                 ORDER BY d.id DESC, a.order_index LIMIT {$limit}",
+                ["%{$q}%", "%{$q}%", "%{$q}%"]);
         foreach ($rows as &$row) $row['excerpt'] = mb_substr(strip_tags((string) $row['text']), 0, 120);
         return $this->ok($rows);
     }
