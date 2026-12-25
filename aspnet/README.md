@@ -78,6 +78,8 @@
 
 ### 事务与协同
 
+- **纲要与履办**：在册会员在“会务 → 纲要与履办”按章、条号或名称定位 73 章、1,322 条索引，跳转业务页面或登记履办凭证。第 42 章直达钱包，第 71 章另填事故等级和知悉时间。履办记录不能替代实际审批、裁判或付款。
+- **卡密与钱包**：有发卡权限者在“会务 → 卡密与钱包 → 发卡与台账”批量发行、查询或作废尚可兑换的卡。明文只显示一次；响应中断请先按批次核对，勿另起批次重发。在册会员兑换到本人钱包后，从已批准的收费事项详情核对依据并确认扣款。线下收款由办理机关有权人员另行登记，不代扣钱包。详见[使用步骤和接口约定](../README.md#卡密与钱包)。
 - **事项中心**：表单定义、逐级审批、职务审批、受理即办、时限、收费开票、办结出证、自动归档、留言、附件、CSV 导出、类型复制。
 - **文书与印章**：上传校验、版本、密级、指定人员可见、用印坐标、归档、撤销、下载与访问日志。
 - **工单**：限期办理、逾期标记、受理/办理/答复/关闭状态机、提交人撤回、双方通知。
@@ -146,7 +148,7 @@ $env:SHUHENG_MASTER_KEY = "请替换为至少 32 字节的随机串"
 dotnet run --project src/Shuheng.Api --urls http://127.0.0.1:5080
 ```
 
-> **首次登录后请立即修改初始口令。** 种子账号仅用于初始化，生产环境应关闭演示数据并替换全部初始凭据。
+> **首次登录后请立即修改初始口令。** 种子账号仅用于初始化；正式库首次启动必须设置 `Platform__FounderPassword`（至少 12 位且不得为演示口令），否则启动会明确报错。演示账号仅在开发环境且 `Platform:SeedDemoData` 开启时写入。
 
 ### 配置
 
@@ -155,7 +157,8 @@ dotnet run --project src/Shuheng.Api --urls http://127.0.0.1:5080
 | `Security:MasterKey` | `SHUHENG_MASTER_KEY` | 敏感字段加密主密钥，至少 32 字节；生产环境必须设置 |
 | `Database:Provider` | `SHUHENG_DB_PROVIDER` | `Sqlite`（默认）或 `MySql` |
 | `ConnectionStrings:Default` | `SHUHENG_CONNECTION` | 数据库连接串 |
-| `Platform:SeedDemoData` | `SHUHENG_SEED_DEMO` | 是否写入演示数据 |
+| `Platform:SeedDemoData` | `SHUHENG_SEED_DEMO` | 仅开发环境生效；是否写入演示数据（默认开启） |
+| `Platform:FounderPassword` | `Platform__FounderPassword` | 正式库首次启动创建会长的口令，至少 12 位且不得为演示口令 |
 | `Platform:UploadRoot` | `SHUHENG_UPLOAD_ROOT` | 上传文件根目录 |
 
 ## 目录结构
@@ -202,7 +205,6 @@ aspnet/
 **枢衡** · 让每一次决定都有依据，让每一道流程都有回声
 
 </div>
-
 
 
 

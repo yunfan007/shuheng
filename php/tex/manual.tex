@@ -48,7 +48,7 @@
 \thispagestyle{empty}
 
 \begin{abstract}
-枢衡是一套面向会员制组织的协同治理与业务中台。它把议事、选举、会员、机关、事项、工单、会议、文书、认证、考试、书籍号、护航任务、资金、纪律、审计与密钥证明收束到同一套身份、权限与审计体系之中。本手册说明 PHP 版的安装部署、前端构建、业务流程、接口约定、数据模型与运维要点，供开发者、部署者与管理者共同使用。
+枢衡是一套面向会员制组织的协同治理与业务中台。它把议事、选举、会员、机关、事项、工单、会议、文书、认证、考试、书籍号、护航任务、资金、收费与卡密钱包、纲要履办、纪律、审计与密钥证明收束到同一套身份、权限与审计体系之中。PHP 版与 ASP.NET Core 版功能对等、共用同一份基础数据库结构设计，可独立部署。本手册说明 PHP 版的安装部署、前端构建、业务流程、接口约定、数据模型与运维要点，供开发者、部署者与管理者共同使用。
 \end{abstract}
 
 \tableofcontents
@@ -77,7 +77,9 @@
 提案与表决 & 会员提案、全员/机关/职务范围投票、法定人数、简单多数/三分之二/一致、开票落地 \\
 选举与继承 & 常委会、审计席选举；会长/副会长继承候选、继承命令、撤销继承、任期与连任限制 \\
 会议 & 召集、签到、开会、闭会、发言、禁言、纪要、增量消息轮询 \\
-事项 & 类型管理、动态表单、审批链、办结、收费、票据、出证、归档、留言、附件、CSV 导出 \\
+事项 & 类型管理、动态表单、审批链、办结、收费快照、票据、出证、归档、留言、附件、CSV 导出；申请人可用本人钱包余额缴纳事项收费，也可由经办机关线下登记收款 \\
+收费与钱包 & 充值卡按批次发行、作废与 SHA-256 摘要存储；会员卡密兑换、余额与流水查询；发卡台账按批次前缀与状态筛选并汇总各状态张数；管理员端不接触卡密明文 \\
+纲要履办 & 基本纲要 73 章 1,322 条条号与条名索引；按章检索、登记履办记录、分派、阶段推进、延期、结办、撤回、退结与时间线凭证；版本号并发控制与第 71 章特殊规则 \\
 工单 & 提交、受理、办理、解决、关闭、撤回、超时、处理记录 \\
 文书与印章 & 上传、版本、密级、可见范围、用印、归档、撤销、下载审计 \\
 认证与考试 & 认证项目/等级/科目、证书核发/换发/暂停/撤销/公开验真；试卷、题库、考场、报名、准考证、答卷、评分、补考 \\
@@ -107,11 +109,11 @@ OpenPGP & 公钥登记、私钥加密寄存、质询、分离签名、验签、�
 
 \begin{enumerate}[leftmargin=2em]
   \item Web 服务器把非静态请求重写到 \texttt{public/index.php}。
-  \item \texttt{app/bootstrap.php} 初始化常量、时区、错误日志、自动加载与数据库连接；首次运行自动建库并写入种子。
+  \item \texttt{app/bootstrap.php} 初始化常量、时区、错误日志、自动加载与数据库连接；首次运行自动建库并写入种子；每次连接自动执行 \texttt{schema.sql}、\texttt{wallet.sql}、\texttt{charter.sql} 补建缺失表，并执行司法种子与基础职务补齐。
   \item \texttt{App::handle()} 启动会话、加载当前会员、生成/校验 CSRF、执行访问状态过滤。
   \item \texttt{/api} 请求进入路由表；控制器返回 \texttt{Response}，统一转为 camelCase JSON。
   \item 非 \texttt{/api} 请求优先返回 \texttt{public} 下的静态文件；找不到文件时回退到 \texttt{index.html}，由 Vue Router 接管。
-  \item 领域异常映射为 400/401/403/404，未捕获异常写入 \texttt{storage/logs/app.log} 并返回 500。
+  \item 领域异常映射为 400/401/403/404/409/429，其中限流（429）附带 \texttt{Retry-After}；未捕获异常写入 \texttt{storage/logs/app.log} 并返回 500。
 \end{enumerate}
 
 \subsection{目录结构}
@@ -127,11 +129,17 @@ php/
 │  ├─ Auth.php          会话身份与管辖范围
 │  ├─ ElectionService.php  选举结果落地
 │  ├─ ProposalService.php  提案表决落地
+│  ├─ Wallet.php        卡密生成、摘要、金额格式与钱包常量
 │  ├─ routes.php        路由表
-│  └─ Controllers/      24 个业务控制器
+│  ├─ wallet_routes.php  卡密钱包路由
+│  └─ Controllers/      28 个业务控制器（含 Wallet、Charter）
 ├─ database/
-│  ├─ schema.sql        建表脚本
-│  └─ seed.php          种子数据
+│  ├─ schema.sql        主业务建表脚本（每次连接执行，补建缺失表）
+│  ├─ wallet.sql        钱包、充值卡、事项收费与流水表
+│  ├─ charter.sql       纲要履办记录与事件表
+│  ├─ charter.json      基本纲要 73 章 1,322 条目录数据
+│  ├─ judicial_seed.php 司法罪名与基础数据种子
+│  └─ seed.php          演示与初始化种子数据
 ├─ public/              Web 根目录
 │  ├─ index.php         入口
 │  ├─ router.php        PHP 内置服务器路由
@@ -190,8 +198,11 @@ find storage -type d -exec chmod 2775 {} \;
 \begin{enumerate}[leftmargin=2em]
   \item 创建 \texttt{storage}、\texttt{storage/uploads}、\texttt{storage/logs}；
   \item 若数据库不存在，执行 \texttt{database/schema.sql} 并调用 \texttt{database/seed.php}；
-  \item 写入 10 个演示账号、12 个机关、24 个事项类型与基础设置。
+  \item 写入 10 个账号（含会长）、12 个机关、24 个事项类型与基础设置；同时执行 \texttt{wallet.sql}、\texttt{charter.sql} 建表并补齐基础职务；
+  \item 已有会员的数据库不会重复执行种子，但每次连接仍会补建钱包、纲要等缺失表，不改写历史余额与既有事项。
 \end{enumerate}
+
+会长初始口令默认与演示口令相同（\texttt{Dfrisc@2026!}），生产环境请在首次初始化前设置环境变量 \texttt{SHUHENG\_FOUNDER\_PASSWORD} 覆盖，并使用不少于 12 位的独立强口令。所有初始账号首次登录后都会被要求修改口令。
 
 生产环境建议在部署阶段显式执行一次初始化，确认无错误后再开放访问：
 
@@ -306,7 +317,9 @@ server {
   \item Web 根只指向 \texttt{public/}，\texttt{storage/}、\texttt{app/}、\texttt{database/} 不可直接访问；
   \item \texttt{SHUHENG\_KEY} 已通过环境变量或 Secret 注入并备份，不依赖自动生成的 \texttt{app.key}；
   \item \texttt{storage/} 对 PHP-FPM 用户可写，\texttt{public/} 只读；
-  \item 前端已构建，登录、提案、表决、文书上传与审计日志各走一遍；
+  \item 前端已构建，登录、提案、表决、文书上传、钱包发卡/兑换与纲要履办各走一遍；
+  \item 已为会长设置独立初始口令（\texttt{SHUHENG\_FOUNDER\_PASSWORD}），并清理或修改全部演示账号；
+  \item 反向代理或网关层已为 \texttt{POST /api/wallet/redeem} 配置额外的尝试频率限制（应用内默认按会员每分钟 20 次）；
   \item 数据库、上传目录与主密钥已有可验证的备份与恢复流程。
 \end{itemize}
 
@@ -357,7 +370,9 @@ php -S 127.0.0.1:8080 -t public public/router.php
   \item \texttt{requireMember()}：必须登录；
   \item \texttt{requireAdmin()}：必须是 Active 状态且持有行政职务；
   \item \texttt{requireFounder()}：必须是 Active 状态的会长；
-  \item \texttt{canManage()}：本人任职机关及其全部下级；会长为全域；停权/封禁/待审批一律无管辖权。
+  \item \texttt{canManage()}：本人任职机关及其全部下级；会长为全域；停权/封禁/待审批一律无管辖权；
+  \item 发卡权限：仅会长、副会长、\texttt{FINANCE} 财务员或 \texttt{SYSTEM\_ADMIN} 的在册会员可发行充值卡、查询发卡台账与作废未兑换卡片；财务职务不附带行政管理权限；
+  \item 卡密兑换仅限已登录会员入账本人钱包，按会员每分钟最多尝试 20 次，超限返回 429。
 \end{itemize}
 
 常委会成员属于监督/常务机构，不被视为日常行政管理员，不能借行政权限改写会员、机关与系统设置。
@@ -393,14 +408,29 @@ php -S 127.0.0.1:8080 -t public public/router.php
   \item 生成业务编号与工作日截止时间；
   \item 按目标机关向上构建审批链，跳过大会与常委会；
   \item 首环通知机关管理员；审批逐环推进，全部通过后状态变为 Approved；
-  \item 可登记收费、票据、证书编号；办结后归档并生成档号。
+  \item 可登记收费快照、票据、证书编号；办结后归档并生成档号。
 \end{enumerate}
 
 大会与常委会不承办日常事项；涉及大会的议案应走提案与全员表决。
 
+\subsection{收费、卡密与钱包}
+
+事项类型可配置收费项目、依据、收款机关与金额（以“分”为单位的整数）。审批通过或进入收费环节后，系统为每项收费生成唯一快照；缴费支持两条路径：
+
+\begin{enumerate}[leftmargin=2em]
+  \item 申请人本人用钱包余额缴纳：校验余额与唯一未缴记录后，条件扣减余额并一次性写入流水，与收费状态、审计日志在同一事务中提交，失败整体回滚；
+  \item 经办机关线下收款：由有权人员登记收款方式、付款人、票据号与付款时间，并留存凭证链接或说明。
+\end{enumerate}
+
+充值卡只通过线下发放或受控渠道分发：有权人员选定面值、数量（每批 1--100 张）与有效期（1--3650 天）后批量发行，系统生成 32 位随机十六进制卡密（展示时每 4 位以连字符分组），数据库只保存 SHA-256 摘要与批次号，明文仅在发卡响应中返回一次，重放同一批次号不会重新返回卡密。会员在“钱包”页输入卡密兑换，兑换时忽略连字符与大小写，同一张卡只能成功兑换一次；作废仅限未兑换且未过期的卡片。台账可按批次号前缀与状态（可用、已兑换、已作废、已过期）筛选，并返回各状态张数汇总。本平台不接入微信、支付宝、银行卡等第三方支付回调，也不支持提现、转账或退款。
+
+\subsection{纲要与履办}
+
+系统收录基本纲要 73 章、1,322 条的条号与条名，作为履办登记与业务检索的目录索引。会员可检索目录、按章浏览并登记履办事项，注明对应条号、责任机关、经办人、期限与凭证链接或说明；申请人不得经办本人登记。履办记录按阶段推进，支持分派、办理、延期、结办、撤回与退结，每次操作都写入带序号的事件时间线，以版本号做并发控制（冲突返回 409）。第 71 章事故报告类记录不可撤回或退结，可延期一次；已结办、已撤回或已退结的记录冻结。履办登记是过程凭证，不替代正式审批、表决、裁判或资金操作。
+
 \subsection{资金四级审批}
 
-资金申请依次经过：机关初审 → 工委会审议 → 工作局核准 → 拨付。四个环节均校验状态与岗位分离：申请人不得审批或付款；付款仅限工作局或管理员。金额同时保存数字与大写。
+资金申请依次经过：机关初审 → 工委会审议（会长或工委会成员）→ 工作局核准（会长、副会长或工作局人员）→ 拨付登记（工作局或管理员）。四个环节均校验状态与岗位分离：申请人不得审批或拨付；拨付采用条件更新防并发重复付款。金额同时保存数字与大写。资金申请与会员卡密钱包相互独立、分账管理，不用钱包余额支付资金申请。
 
 \subsection{司法程序}
 
@@ -443,7 +473,28 @@ php -S 127.0.0.1:8080 -t public public/router.php
 
 \subsection{认证与 CSRF}
 
-登录成功后服务端设置 \texttt{shuheng\_sid} 会话 Cookie 与 \texttt{shuheng\_csrf} CSRF Cookie。所有非 GET 请求必须带 \texttt{X-CSRF} 请求头，值与 CSRF Cookie 一致。未登录返回 401；权限不足返回 403；业务规则错误返回 400；对象不存在返回 404。
+登录成功后服务端设置 \texttt{shuheng\_sid} 会话 Cookie 与 \texttt{shuheng\_csrf} CSRF Cookie。所有非 GET 请求必须带 \texttt{X-CSRF} 请求头，值与 CSRF Cookie 一致。未登录返回 401；权限不足返回 403；业务规则错误返回 400；对象不存在返回 404；状态或版本冲突返回 409；超过频率限制返回 429 并附带 \texttt{Retry-After}。
+
+\subsection{卡密钱包与纲要履办接口}
+
+\begin{sloppypar}
+\begin{itemize}[leftmargin=2em]
+  \item 钱包接口位于 \texttt{/api/wallet}：
+  \begin{itemize}[leftmargin=1.4em]
+    \item \texttt{GET /wallet}：本人余额、近期流水摘要与是否具备发卡权限；
+    \item \texttt{GET /wallet/entries}：分页返回本人流水；
+    \item \texttt{GET /wallet/cards}：支持 \texttt{batch}（4--32 位十六进制批次号前缀，大小写不敏感）与 \texttt{status}（\texttt{Available}/\texttt{Redeemed}/\texttt{Voided}/\texttt{Expired}）筛选，并在分页字段外返回 \texttt{counts}（各状态全量张数）；
+    \item \texttt{POST /wallet/cards}：批量发卡；\texttt{POST /wallet/redeem}：兑换卡密（仅从请求体读取，禁止放入 URL）；\texttt{POST /wallet/cards/\{id\}/void}：作废。钱包响应统一带 \texttt{Cache-Control: no-store}。
+  \end{itemize}
+  \item 纲要履办接口位于 \texttt{/api/charter}：
+  \begin{itemize}[leftmargin=1.4em]
+    \item \texttt{GET /charter}：章条目录与本人经办队列；
+    \item \texttt{GET /charter/records} 与 \texttt{POST /charter/records}：查询和登记；
+    \item \texttt{GET /charter/records/\{id\}}：详情与时间线；\texttt{POST /charter/records/\{id\}/actions}：分派、办理、延期、结办、撤回、退结等动作，版本冲突返回 409。
+  \end{itemize}
+  \item 事项缴费：\texttt{POST /api/matters/\{id\}/pay}，请求体 \texttt{method} 为 \texttt{wallet} 或省略（线下登记）；钱包缴费仅申请人本人可用，线下登记仅办理机关有权人员可用。超出限流返回 429。
+\end{itemize}
+\end{sloppypar}
 
 \subsection{错误格式}
 
@@ -456,7 +507,7 @@ php -S 127.0.0.1:8080 -t public public/router.php
 }
 \end{lstlisting}
 
-前端统一读取 \texttt{detail} 展示，不直接拼接后端异常类名。
+前端统一读取 \texttt{detail} 展示，不直接拼接后端异常类名。429 响应额外带 \texttt{Retry-After} 秒数，前端与脚本可据此退避后重试。
 
 \section{数据模型}
 
@@ -474,6 +525,9 @@ proposals / votes / vote\_options / vote\_ballots & 提案、表决、选项与�
 elections / election\_candidates & 选举、候选人、得票与结果 \\
 meetings / meeting\_participants / meeting\_messages & 会议、签到、发言 \\
 matter\_types / matters / matter\_steps / matter\_events & 事项类型、事项、审批环与事件 \\
+matter\_charges & 事项收费快照：收费项目、依据、收款机关、金额（分）、方式、付款人、经办人、票据号与付款时间 \\
+wallet\_accounts / wallet\_cards / wallet\_entries & 会员钱包余额（分）、充值卡（仅 SHA-256 摘要与批次号）、收支流水；流水与卡、事项一一对应 \\
+charter\_records / charter\_events & 纲要履办记录、阶段与版本号；逐次操作凭证与时间线 \\
 tickets / ticket\_updates & 工单与处理记录 \\
 documents / document\_stamps / document\_access\_logs & 文书、用印、访问审计 \\
 certifications / certification\_holders & 认证项目与持证人 \\
@@ -496,10 +550,11 @@ audit\_logs / notifications / settings / sequences & 审计、通知、设置、
 \begin{itemize}[leftmargin=2em]
   \item 事项：\texttt{<前缀>-<年>-<四位流水>}，流水按前缀与年度递增；
   \item 书籍号：\texttt{<语言1位><内容2位>-<年份2位><流水3位>}，例如 \texttt{915-26001}；
-  \item 证书：\texttt{CERT-<项目代码>-<年>-<四位流水>}。
+  \item 证书：\texttt{CERT-<项目代码>-<年>-<四位流水>}；
+  \item 卡密：32 位随机十六进制（128 位熵，展示时每 4 位以连字符分组），库中只存 SHA-256 摘要；发卡批次号为 32 位十六进制随机串，可作为台账筛选前缀。
 \end{itemize}
 
-编号由 \texttt{sequences} 表在事务中分配，避免并发重号。
+编号由 \texttt{sequences} 表在事务中分配，避免并发重号。金额一律以“分”为单位的整数存储与计算，不使用浮点。
 
 \section{运维}
 
@@ -511,7 +566,11 @@ SQLite 备份只需复制数据库文件；建议在低峰期执行：
 sqlite3 storage/shuheng.db ".backup 'storage/backup-$(date +%F).db'"
 \end{lstlisting}
 
-同时备份 \texttt{storage/uploads} 与 \texttt{storage/app.key}。恢复时停止写入，替换数据库与上传目录，确认权限后重启 PHP-FPM。
+同时备份 \texttt{storage/uploads} 与 \texttt{storage/app.key}（或环境变量 \texttt{SHUHENG\_KEY} 的离线副本）。恢复时停止写入，替换数据库与上传目录，确认权限后重启 PHP-FPM。钱包余额、卡密台账、收费快照与纲要履办记录都在 \texttt{storage/shuheng.db} 内，随数据库备份一并覆盖。
+
+\subsection{升级}
+
+跨版本升级前先完成数据库与主密钥备份，并选择维护窗口。新版本启动连接时会自动执行 \texttt{schema.sql}、\texttt{wallet.sql}、\texttt{charter.sql} 补建缺失表并补齐基础职务，不改写已有余额、收费快照或履办记录；但不会自动给旧表补列。升级后建议抽查：管理员登录、发卡与台账筛选、会员兑换、事项钱包缴费、纲要目录与履办登记。
 
 \subsection{日志}
 
@@ -530,6 +589,9 @@ sqlite3 storage/shuheng.db ".backup 'storage/backup-$(date +%F).db'"
   \item 定期轮换管理员口令，开启 TOTP；
   \item 限制上传目录执行权限；
   \item 审计日志保留期不少于 6 个月；
+  \item 充值卡面值、数量与有效期按财务制度控制；卡密明文只经受控渠道分发，不得粘贴到履办记录、工单或聊天中，发现外泄立即作废未兑换卡片并核对台账；
+  \item 发卡、作废、兑换、事项缴费与履办动作均写入审计日志；兑换接口已按会员每分钟 20 次限流，多实例部署应在反向代理或网关层追加统一限流；
+  \item 钱包与收费金额统一使用整数“分”；单卡面值上限 100 万元、单账户余额上限 100 亿元，写入通过条件更新与唯一索引防止透支、重复入账或重复扣款；
   \item 备份文件加密保存，避免泄露会员数据与私钥密文。
 \end{enumerate}
 
@@ -538,7 +600,7 @@ sqlite3 storage/shuheng.db ".backup 'storage/backup-$(date +%F).db'"
 \subsection{新增业务模块}
 
 \begin{enumerate}[leftmargin=2em]
-  \item 在 \texttt{database/schema.sql} 增加表；
+  \item 在 \texttt{database} 增加建表脚本（参考 \texttt{wallet.sql}、\texttt{charter.sql}），并确保 \texttt{Db::pdo()} 每次连接执行以补建缺失表；
   \item 在 \texttt{app/Controllers} 新增控制器，继承 \texttt{Controller}；
   \item 在 \texttt{app/routes.php} 注册路由，静态段放在 \texttt{\{id\}} 之前；
   \item 在 \texttt{Labels} 补充状态中文；
@@ -581,12 +643,17 @@ GPG 功能报“无法启动 GnuPG” & 安装 GnuPG，设置 \texttt{SHUHENG\_G
 私钥无法解密 & 主密钥变更或丢失；恢复原 \texttt{SHUHENG\_KEY} 或 \texttt{storage/app.key} \\
 编号重复 & 检查 \texttt{sequences} 表是否存在对应 scope；不要手工写业务表绕过序列 \\
 选举候选人不足 & 候选人须在册满六个月且无近六个月停权/除名记录 \\
+卡密兑换返回 429 & 同一会员 60 秒内尝试超过 20 次；按 \texttt{Retry-After} 等待后重试，检查是否脚本反复提交 \\
+卡密显示“卡密无效”或“已被兑换” & 卡密不可重复使用，兑换时忽略大小写与连字符；核对是否复制了多余字符或已作废/过期；明文丢失只能作废未兑换卡片 \\
+事项钱包缴费提示余额不足 & 先兑换充值卡，或改由经办机关线下登记收款 \\
+发卡台账为空或筛选无结果 & 检查批次号前缀与状态筛选；点击重置可恢复全部；台账只显示摘要，不显示卡密明文 \\
+纲要履办报“版本冲突” & 记录已被他人更新；刷新详情查看最新版本号后重新提交 \\
 \bottomrule
 \end{longtable}
 
 \section{附：演示账号}
 
-种子数据包含以下账号，初始口令均为 \texttt{Dfrisc@2026!}，首次登录后应强制修改：
+种子数据包含以下账号。初始口令默认为 \texttt{Dfrisc@2026!}；可在首次初始化前设置环境变量 \texttt{SHUHENG\_FOUNDER\_PASSWORD} 为会长账号指定独立强口令，其余演示账号仍使用默认口令。所有账号首次登录后都应立即修改口令，生产环境建议删除或停用不需要的演示账号。ASP.NET Core 版在正式库只创建会长账号，不写入演示账号。
 
 \begin{longtable}{p{3cm}p{4cm}p{7cm}}
 \toprule

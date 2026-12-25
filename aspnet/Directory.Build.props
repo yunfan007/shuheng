@@ -1,7 +1,9 @@
 <Project>
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
-    <LangVersion>latest</LangVersion>
+    <!-- 与 net9.0 固定配套。较新 SDK 的 C# 14 会把数组 Contains 绑定到 Span 重载，
+         EF Core 9 在执行钱包权限、纲要队列等表达式树时会抛异常。 -->
+    <LangVersion>13.0</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <InvariantGlobalization>false</InvariantGlobalization>
@@ -12,4 +14,3 @@
     <Product>枢衡</Product>
   </PropertyGroup>
 </Project>
-

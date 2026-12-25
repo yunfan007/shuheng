@@ -140,7 +140,9 @@
 会员与会籍 & 普通会员、护航人员、机构成员；入会审批、停权、封禁、除名、申诉、动态口令 \\
 议事 & 全员/机关/机关树/职务范围表决；过半、三分之二、全体一致；法定人数、实名/匿名、自动开票 \\
 提案与选举 & 修正案、创制、罢免、处分、预算等提案；常委会、审计席等选举；会长/副会长继承与撤销 \\
-事项中心 & 表单 schema、逐级/职务/自动审批、时限、收费、出证、归档、留言、附件、导出、类型复制 \\
+事项中心 & 表单 schema、逐级/职务/自动审批、时限、收费依据公示、收费快照、办结、出证、归档、留言、附件、导出、类型复制 \\
+收费与钱包 & 卡密充值（SHA-256 摘要、明文只显示一次、批次幂等、作废、限流兑换）、本人余额与流水、已批准事项钱包缴费、线下收款登记与票据 \\
+纲要履办 & 按 73 章、1,322 条索引定位业务入口；按章登记凭证、分阶段经办、本人回避、并发版本控制；第 42 章直达钱包，第 71 章事故报告登记等级与知悉时间 \\
 文书与印章 & 上传校验、版本、密级、可见范围、用印坐标、归档、撤销、下载、访问日志 \\
 协同 & 工单、会议、通知、会议纪要、禁言、逾期处理 \\
 业务模块 & 护航任务与资质、资金申请、司法程序、认证考试、书籍号、OpenPGP 密钥 \\
@@ -172,6 +174,7 @@ Node.js & 20 LTS 及以上 & 仅从源码构建前端时需要 \\
 
 \begin{lstlisting}[language=bash]
 $env:SHUHENG_MASTER_KEY = "请替换为至少 32 字节的随机串"
+$env:Platform__FounderPassword = "请替换为至少 12 位且非演示口令的会长初始口令"
 dotnet .\Shuheng.Api.dll --urls http://127.0.0.1:5080
 \end{lstlisting}
 
@@ -179,6 +182,7 @@ Linux / macOS：
 
 \begin{lstlisting}[language=bash]
 export SHUHENG_MASTER_KEY="请替换为至少 32 字节的随机串"
+export Platform__FounderPassword="请替换为至少 12 位且非演示口令的会长初始口令"
 dotnet ./Shuheng.Api.dll --urls http://127.0.0.1:5080
 \end{lstlisting}
 
@@ -187,10 +191,10 @@ dotnet ./Shuheng.Api.dll --urls http://127.0.0.1:5080
 \begin{enumerate}[leftmargin=2em]
   \item 创建 \code{App_Data} 目录与 SQLite 数据库；
   \item 创建上传目录；
-  \item 写入机关、职务、会员、制度、认证、事项类型等种子数据。
+  \item 写入机关、职务、基础职务与唯一会长账号；演示会员、制度、认证、事项类型仅在开发环境（\code{DOTNET_ENVIRONMENT=Development} 且 \code{Platform:SeedDemoData} 未关闭）写入。
 \end{enumerate}
 
-\notice{\textbf{安全提示：}种子账号只用于初始化。首次登录后系统会强制修改初始口令；生产环境应设置 \code{Platform:SeedDemoData=false}，并在首次部署后清理演示数据与默认凭据。}
+\notice{\textbf{安全提示：}正式库首次启动必须提供不少于 12 位的 \code{Platform__FounderPassword}（环境变量写作双下划线），不得与演示口令相同，否则启动会明确报错。该口令只用于创建会长账号，首次登录后系统会强制修改；演示账号仅在开发环境生成。}
 
 \subsection{从源码运行}
 
@@ -376,7 +380,7 @@ Vite 开发服务器会把 \code{/api} 代理到后端；生产环境则由 ASP.
 
 \subsection{资金与司法}
 
-资金申请按“机关初审 → 工委会审议 → 工作局核准 → 付款”推进。申请人不得审批或支付自己的申请；付款前校验余额与重复付款；金额同时生成中文大写。
+资金申请由常设业务机关的管理员提出，按“机关初审 → 工委会成员审议 → 会长/副会长或工作局成员核准与登记拨付”推进。申请人不得审批或登记本人的申请，各环节均校验当前状态并通过并发令牌防止重复覆盖。资金拨付是机关对外支出的登记，不改变会员钱包余额，二者分属独立账目。
 
 司法模块按纲要的程序分级运行。立案时登记检举、自诉或者公诉，初步审查后确定简单、一般或者复杂程序：可能处警告、五十元以下罚款、五日以下停权者适用简单程序；可能处五日以上停权、五十元以上罚款、没收或者开除缓期执行者适用一般程序；可能处开除立即执行或者没收个人所得者适用复杂程序。程序级别只能上调，不能为了减轻审理负担而降级。
 
@@ -385,6 +389,39 @@ Vite 开发服务器会把 \code{/api} 代理到后端；生产环境则由 ASP.
 案件流转为“立案 → 受理 → 组成审判组织 → 公诉/送达 → 证据与质证 → 听证 → 审判 → 公示 → 上诉/复核/再审 → 执行 → 结案”。检举人、被诉人、调查人与审判组织成员不得重合；审判开始后不得更换审判组织；已回避的成员须先重新组成审判组织才能继续。
 
 审判书公示后二十四小时内，受审会员可以明确拒绝上诉；未明确拒绝的，系统在下次读取案件时自动登记为上诉。申诉期限为决定送达后十五日。上诉、复核与再审由中央工作局审议，可以维持、撤销、变更、发回重审或者认定无违规。执行阶段支持罚款、停权、开除、没收、不受欢迎名单与保证书；执行异议由司法机关裁决，异议成立时纠正执行并恢复会员状态。赦免由中央工作局作出，会长与副会长不适用赦免。
+
+\subsection{收费、卡密与钱包}
+
+事项类型可设置收费金额；金额大于零时必须同时公示收费依据。事项提交时会生成收费记录快照（收费项目、依据、收款机关、金额，单位为分），此后修改事项类型不会改变在办事项的应收金额与依据。事项的状态为“已批准”、尚未缴费且票据号为空时，才允许进入缴费环节。
+
+收费方式只有两种：
+\begin{enumerate}[leftmargin=2em]
+  \item \textbf{本人钱包缴费}：申请人本人在事项详情核对收费项目、金额、收款机关与依据后，选择“本人钱包缴费”确认扣款；系统在同一事务内锁定原申请与原金额、扣减余额、写入流水、生成 \code{RCPT} 票据号并补全收费快照。余额不足或收费记录不一致时整笔回滚。
+  \item \textbf{线下收款登记}：办理机关有权人员记录实际收到的款项，可填写外部票据号；不能代扣钱包余额，申请人不得为本人登记线下收款。已缴费的事项不能由申请人自行撤销，须先按制度办理退费。
+\end{enumerate}
+
+“会务 → 卡密与钱包”（\code{/wallet}）用于充值卡与余额管理：
+\begin{itemize}[leftmargin=2em]
+  \item \textbf{发卡权限}：仅具有有效发卡任职（会长、副会长、\code{FINANCE} 财务员或 \code{SYSTEM_ADMIN}）的在册会员可发行、查询台账与作废充值卡。财务职务不因此获得行政管理权限。
+  \item \textbf{发卡}：面值 0.01–1,000,000 元且最多两位小数；每批 1–100 张；有效期 1–3,650 天；客户端可提交 32 位十六进制批次号 \code{requestId}，同一批次重放返回冲突而不会重复发行。
+  \item \textbf{卡密安全}：数据库只保存 32 位随机卡密的 SHA-256 摘要，明文只在发行成功的响应中返回一次；台账接口绝不返回摘要或可还原明文的片段。发卡响应中断时，先按批次号核对台账，不要另起新批次重发；确已发行但明文遗失的，作废仍可兑换的卡。
+  \item \textbf{兑换}：卡密格式为 32 位十六进制（可含分隔横线），只从请求体提交，不进入 URL；单张卡只能兑换一次、只能进入兑换人本人钱包；停权、封禁、过期、已作废或已使用的卡均拒绝兑换。兑换接口按会员限流，每分钟最多 20 次，超出返回 429 与 \code{Retry-After}。
+  \item \textbf{余额与流水}：余额与流水金额一律以整数分存储；本人可查询余额与分页流水，流水记录关联的充值卡或事项、变动金额、变动后余额与票据号。台账支持按批次号前缀（4 位以上十六进制）和状态（可兑换、已兑换、已作废、已过期）筛选，并显示各状态总张数。
+\end{itemize}
+
+\notice{平台\textbf{不接入}微信、支付宝、银行卡代扣或任何第三方支付回调，也不提供代充、转账、提现接口。卡密的发行、保管、分发与遗失处置属于财务制度责任。}
+
+\subsection{纲要与履办}
+
+“会务 → 纲要与履办”（\code{/charter}）内嵌 73 章、1,322 条的目录索引（仅条号与条名，不是制度全文）。在册会员可按章号、条号或名称检索条款；章条目展示对应的业务入口，点击可跳转到事项、表决、司法、钱包等实际模块。
+
+履办登记用于核验凭证与跟踪进度，不能替代实际审批、表决、裁判或资金操作：
+\begin{itemize}[leftmargin=2em]
+  \item 会员选择具体条款并填写该章要求的必填字段与主题后登记；第 71 章事故报告另须填写事故等级（1–3 级）与不晚于当前的知悉时间（Unix 秒），系统按工作日计算 5 日或 10 日期限并区分首报/首报超时；第 71 章不可由申请人撤回退结。
+  \item 每条登记按章定义的阶段推进，每次操作必须填写凭证或说明（最多 2000 字）；申请人可补充材料，并在第 0 阶段撤回（第 71 章除外）；经办人可推进阶段或退结（第 71 章可延期十日一次，之后进入整改计划期限）。
+  \item 经办资格来自服务端校验的有效职务：申请人必须回避，不能推进或退结本人登记；经办范围由角色目录决定，前台只展示“待我经办”和“经办台账”。
+  \item 更新使用版本号（\code{revision}）做乐观并发控制，两个经办人同时推进时只有一个成功，另一个收到 409 需刷新重试；进展会通知申请人并写入审计日志。
+\end{itemize}
 
 \subsection{认证、考试与书籍号}
 
@@ -411,7 +448,8 @@ Vite 开发服务器会把 \code{/api} 代理到后端；生产环境则由 ASP.
 \code{Security:MasterKey} & \code{SHUHENG_MASTER_KEY} & 敏感字段加密主密钥，至少 32 字节；生产必须设置 \\
 \code{Database:Provider} & \code{SHUHENG_DB_PROVIDER} & \code{Sqlite} 或 \code{MySql} \\
 \code{ConnectionStrings:Default} & \code{SHUHENG_CONNECTION} & 数据库连接串 \\
-\code{Platform:SeedDemoData} & \code{SHUHENG_SEED_DEMO} & 是否写入演示数据 \\
+\code{Platform:SeedDemoData} & \code{SHUHENG_SEED_DEMO} & 仅开发环境生效；是否写入演示数据（默认开启） \\
+\code{Platform:FounderPassword} & \code{Platform__FounderPassword} & 正式库首次启动创建会长的口令，至少 12 位且不得为演示口令 \\
 \code{Platform:UploadRoot} & \code{SHUHENG_UPLOAD_ROOT} & 上传根目录 \\
 \code{Platform:PublicBaseUrl} & \code{SHUHENG_PUBLIC_BASE_URL} & 对外访问地址，用于通知与链接 \\
 \bottomrule
@@ -522,9 +560,11 @@ sqlite3 App_Data/shuheng.db "VACUUM INTO 'backup/sh-$(date +%F).db'"
   \item 停止应用；
   \item 解压新版本到新目录，保留原 \code{App_Data} 与主密钥；
   \item 启动并访问 \code{/api/health} 检查版本与状态；
-  \item 抽查登录、表决、事项、文书下载等关键路径；
+  \item 抽查登录、表决、事项、文书下载、钱包发卡/兑换与纲要履办等关键路径；
   \item 确认无误后再删除旧版本目录。
 \end{enumerate}
+
+\notice{旧版数据库启动时会自动补建纲要履办、卡密钱包与事项收费快照相关表、索引和基础职务，不改写历史余额与既有事项；仍建议升级前完成备份，并在维护窗口内首次启动。}
 
 \subsection{安全清单}
 
@@ -532,6 +572,9 @@ sqlite3 App_Data/shuheng.db "VACUUM INTO 'backup/sh-$(date +%F).db'"
   \item 设置强随机 \code{SHUHENG_MASTER_KEY}，并与备份分开保存；
   \item 关闭演示数据，删除或禁用不需要的种子账号；
   \item 全站 HTTPS，限制管理端来源 IP（如条件允许）；
+  \item 充值卡面值、数量与有效期须按财务制度控制，卡密明文只经受控渠道分发，不得粘贴到履办记录、工单或聊天中；
+  \item 发卡、作废与兑换均写入审计日志；发现卡密外泄应立即作废未兑换卡片并核对台账；
+  \item 限制兑换接口的尝试频率（内置按会员每分钟 20 次），多实例部署应在反向代理层额外限流；
   \item 上传目录不在静态站点根下，禁止执行脚本；
   \item 定期备份数据库与上传目录，验证可恢复；
   \item 审计日志至少保留制度要求的期限；
@@ -676,6 +719,9 @@ Shuheng.Web（Vue 3） \(\longrightarrow\) Shuheng.Api（ASP.NET Core）\\
 \code{MembershipApplication} & 入会申请与审批步骤；普通会员/护航人员不落机关 \\
 \code{MatterType} & 事项类型；表单 schema、审批方式、时限、收费、出证、归档配置 \\
 \code{Matter} & 事项实例；表单快照、状态、审批步骤、附件、留言、收费、结果、归档号 \\
+\code{MatterCharge} & 事项收费快照：收费项目、依据、收款机关、金额（分）、方式、付款人、经办人、票据号、付款时间 \\
+\code{WalletAccount} / \code{WalletCard} / \code{WalletEntry} & 会员钱包余额（分）、充值卡（仅哈希与批次号）、收支流水；流水与卡、事项一一对应 \\
+\code{CharterRecord} / \code{CharterEvent} & 纲要履办登记、阶段与版本号；逐次操作凭证与时间线 \\
 \code{Vote} / \code{VoteOption} / \code{VoteBallot} & 表决、选项、选票；范围、门槛、法定人数、匿名、截止时间 \\
 \code{Proposal} & 提案；类型、对象、依据、状态、关联表决 \\
 \code{Election} / \code{ElectionCandidate} & 选举；目标机关、席位、任期、候选人、继承人、继承命令 \\
@@ -698,6 +744,8 @@ Shuheng.Web（Vue 3） \(\longrightarrow\) Shuheng.Api（ASP.NET Core）\\
   \item \kw{CSRF}：\code{shuheng_csrf} Cookie + \code{X-CSRF} 头双提交；所有非 GET/HEAD 请求校验。
   \item \kw{动态口令}：TOTP；密钥用 AES-256-GCM 加密后存储；关闭时同时校验口令与动态码。
   \item \kw{登录限流}：按账号 + IP 统计失败次数；账号不存在与动态码错误同样计数，成功后才清零。
+  \item \kw{卡密安全}：卡密为 32 位随机十六进制（128 位熵），数据库只存 SHA-256 摘要；明文仅在发卡成功响应中出现一次；兑换接口按已认证会员每分钟 20 次限流，超限返回 429 与 \code{Retry-After}；卡密只从请求体读取，禁止出现在 URL 或访问日志。
+  \item \kw{金额精度}：钱包与收费一律使用整数“分”，避免浮点误差；单卡面值上限 100 万元、单账户余额上限 100 亿元，写入使用条件更新与唯一索引防止透支、重复入账或重复扣款。
   \item \kw{上传}：扩展名白名单、大小限制、随机文件名、按年月分目录、SHA-256 记录；文件不在静态根下，下载经控制器鉴权。
   \item \kw{响应头}：\code{X-Content-Type-Options: nosniff}、\code{X-Frame-Options: DENY}、\code{Referrer-Policy: same-origin}。
 \end{itemize}
@@ -710,7 +758,9 @@ Shuheng.Web（Vue 3） \(\longrightarrow\) Shuheng.Api（ASP.NET Core）\\
 \midrule
 \endhead
 入会审批 & 单环节审批；普通会员/护航人员不落机关；机构成员批准后才写机关；入会时间从批准起算 \\
-事项 & 申请人不得审批或收取自己的事项；前一环未通过不得越级；终态不可倒回；已归档不可再改 \\
+事项 & 申请人不得审批或收取自己的事项；前一环未通过不得越级；终态不可倒回；已归档不可再改；收费依据未公示不得进入收费环节 \\
+收费与钱包 & 卡密发行按批次号幂等、作废仅限未兑换且未过期、兑换一次性且只入本人账户；收费先以条件更新锁定唯一未缴记录，扣款/出证/流水/审计同事务提交或整体回滚；已缴费事项不得自行撤销 \\
+纲要履办 & 仅登记凭证不替代实际决定；申请人不可经办本人登记；每次操作须填凭证或说明；以版本号并发控制；第 71 章不可撤回或退结，可延期一次；已结/撤回/退结记录冻结 \\
 文书 & 草稿不能直接生效；生效须用印；已生效实质字段冻结；归档/撤销保留历史 \\
 表决 & 未达法定人数无效；弃权不计有效票；过期自动开票；已投票不可改投 \\
 选举 & 候选人会龄与违规记录校验；多席按得票排序；同票复选；继承席位须继承命令 \\
@@ -749,6 +799,9 @@ Shuheng.Web（Vue 3） \(\longrightarrow\) Shuheng.Api（ASP.NET Core）\\
   \item 分页参数 \code{page}、\code{pageSize}，页大小上限 200；返回 \code{items/total/page/pageSize}。
   \item 可预期业务错误返回 400 ProblemDetails，未授权 401，无权 403，不存在 404；未处理异常只返回通用说明并写日志。
   \item 写请求必须携带 \code{X-CSRF} 头；前端 \code{api.js} 自动从 Cookie 读取。
+  \item 卡密钱包接口位于 \code{/api/wallet}：\code{GET /wallet} 返回本人余额与发卡权限；\code{GET /wallet/entries} 返回本人流水；\code{GET /wallet/cards} 支持 \code{batch}（批次号前缀）与 \code{status} 筛选并附各状态汇总；\code{POST /wallet/cards} 发卡；\code{POST /wallet/redeem} 兑换；\code{POST /wallet/cards/<id>/void} 作废。所有响应带 \code{Cache-Control: no-store}。
+  \item 纲要履办接口位于 \code{/api/charter}：\code{GET /charter} 返回章条目录与本人经办队列；\code{GET/POST /charter/records} 查询与登记；\code{GET /charter/records/<id>} 与 \code{POST /charter/records/<id>/actions} 办理；冲突返回 409。
+  \item 事项缴费 \code{POST /api/matters/<id>/pay} 请求体 \code{method} 为 \code{wallet} 或省略（线下登记）；钱包缴费仅申请人本人可用，线下登记仅办理机关有权人员可用。超出限流返回 429 并带 \code{Retry-After}。
 \end{itemize}
 
 \subsection{扩展指南}
@@ -782,7 +835,10 @@ Shuheng.Web（Vue 3） \(\longrightarrow\) Shuheng.Api（ASP.NET Core）\\
   \item 考试防作弊为基础级：限时、一人一卷、交卷后不可改；未做摄像头监考、切屏检测。
   \item SQLite 并发写为串行，高并发场景建议 MySQL。
   \item 附件以下载为主，未内嵌 PDF/Office 预览。
-  \item 使用 \code{EnsureCreated} 建库，未提供版本化迁移；升级前必须备份。
+  \item 使用 \code{EnsureCreated} 建库，未提供通用版本化迁移；钱包、收费快照与纲要履办新增表会在启动时自动补建，但其他结构升级仍应先备份并按发布说明执行。
+  \item 卡密钱包只支持平台内部充值卡，不接入第三方支付、转账、提现或退款流程；卡密明文丢失后无法恢复，只能作废未兑换卡片。
+  \item 纲要履办目录只收录 73 章、1,322 条的条号与条名，不是制度全文；履办登记不替代正式审批、表决、裁判或资金操作。
+  \item 平台自动限制同一会员每分钟 20 次卡密兑换尝试；多实例部署时应在反向代理或网关层统一限流，并按组织制度保管与分发卡密。
 \end{enumerate}
 
 % ── 7 ───────────────────────────────────────────────────────

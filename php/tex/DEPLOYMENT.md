@@ -384,7 +384,7 @@ sudo -u www-data env SHUHENG_KEY="$SHUHENG_KEY" \
 
 预期输出 `10`（种子会员数）。如果输出 `0` 或报错，先看 `storage/logs/php-error.log`。
 
-> `database/schema.sql` 会在每次连接时执行，用于创建缺失表；它**不会自动给已有表补列**。跨版本升级前请阅读变更说明，必要时手工迁移。
+> `database/schema.sql` 会在每次连接时执行，用于创建缺失表；同时会自动执行 `wallet.sql`、`charter.sql` 补建钱包、收费快照与纲要履办相关表，并补齐基础职务。它**不会自动给已有表补列**。跨版本升级前请阅读变更说明，必要时手工迁移。
 
 ### 7.4 首次登录与安全收口
 
@@ -403,7 +403,7 @@ sudo -u www-data env SHUHENG_KEY="$SHUHENG_KEY" \
 | `member` | 普通会员 |
 | `escort` | 护航人员 |
 
-初始口令：`Dfrisc@2026!`
+初始口令：`Dfrisc@2026!`。生产环境请在首次初始化前设置 `SHUHENG_FOUNDER_PASSWORD`（至少 12 位独立强口令）覆盖会长账号的默认口令；该变量只影响首次种子写入。
 
 开放访问前至少完成：
 
@@ -414,6 +414,7 @@ sudo -u www-data env SHUHENG_KEY="$SHUHENG_KEY" \
 5. 访问 `https://你的域名/storage/shuheng.db`、`/app/bootstrap.php`、`/database/schema.sql`，应全部 404/403。
 6. 关闭目录列表，确认 `public/` 下没有 `.git`、备份文件、编辑器临时文件。
 7. 设置备份任务并做一次恢复演练。
+8. 明确充值卡面值、发行与作废审批流程，卡密明文只经受控渠道分发；应用已按会员限制兑换尝试为每分钟 20 次，如存在多实例或高并发入口，在 Nginx/网关层对 `POST /api/wallet/redeem` 追加限流。
 
 ---
 
@@ -423,7 +424,7 @@ sudo -u www-data env SHUHENG_KEY="$SHUHENG_KEY" \
 
 | 内容 | 路径 | 是否必须 |
 | --- | --- | --- |
-| SQLite 数据库 | `storage/shuheng.db` | 必须 |
+| SQLite 数据库 | `storage/shuheng.db` | 必须；含会员、钱包余额、卡密台账、事项收费快照与纲要履办记录 |
 | 上传附件 | `storage/uploads/` | 必须 |
 | 主密钥 | 环境变量或 `storage/app.key` | 必须；丢失后私钥密文不可恢复 |
 | 应用日志 | `storage/logs/` | 建议，排障用 |
@@ -504,7 +505,10 @@ sudo systemctl reload php8.2-fpm
 
 # 5. 冒烟
 curl -I https://shuheng.example.org/
+curl -s https://shuheng.example.org/api/health
 ```
+
+升级后至少抽查：管理员登录、钱包发卡与台账筛选、普通会员兑换卡密、事项钱包缴费、纲要目录与履办登记；若出现异常先查看 `storage/logs/app.log`，必要时按 9.3 回滚。
 
 ### 9.3 回滚
 
