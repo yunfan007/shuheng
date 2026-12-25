@@ -767,6 +767,33 @@ public sealed class DisciplineController(
     }
 
     /// <summary>
+    /// 资金或纪律业务：列出待处理申诉，供纪律机关集中查看。
+    /// </summary>
+    [HttpGet("appeals")]
+    public async Task<IActionResult> PendingAppeals(CancellationToken ct)
+    {
+        var actor = await context.RequireMemberAsync(ct);
+        if (!await context.IsAdministrativeAsync(actor.Id, ct) && !await context.IsJudicialAsync(actor.Id, ct))
+            throw new UnauthorizedAccessException("只有纪律机关可以查看申诉。");
+
+        var rows = await db.Appeals.AsNoTracking()
+            .Include(a => a.Case).Include(a => a.Member)
+            .Where(a => a.Status == AppealStatus.Pending)
+            .OrderBy(a => a.Id)
+            .Select(a => new
+            {
+                a.Id, a.CaseId,
+                caseCode = a.Case!.Code,
+                originalDecision = a.Case!.Decision,
+                a.MemberId,
+                memberName = a.Member!.DisplayName,
+                a.Content, a.Status, a.CreatedAt
+            })
+            .ToListAsync(ct);
+        return Ok(rows);
+    }
+
+    /// <summary>
     /// 资金或纪律业务：复核申诉，原办案人员回避。
     /// </summary>
     [HttpPost("appeals/{id:int}/review")]

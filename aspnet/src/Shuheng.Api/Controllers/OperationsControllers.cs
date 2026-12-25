@@ -569,6 +569,38 @@ public sealed class TasksController(
         return Ok(new { ok = true });
     }
 
+    /// <summary>兼容旧接口命名：complete 等价于提交验收，与 PHP 版路由保持一致。</summary>
+    [HttpPost("{id:int}/complete")]
+    public Task<IActionResult> Complete(int id, TaskNoteRequest request, CancellationToken ct) => Submit(id, request, ct);
+
+    /// <summary>
+    /// 退回已派单任务：承接人放弃或派单人/管理员调整人选后，任务回到待接单池，并记录退回原因。
+    /// </summary>
+    [HttpPost("{id:int}/release")]
+    public async Task<IActionResult> Release(int id, TaskNoteRequest request, CancellationToken ct)
+    {
+        await ExpireOverdueAsync(ct);
+        var actor = await context.RequireMemberAsync(ct);
+        if (actor.Status != MemberStatus.Active) throw new DomainRuleException("仅现任会员可退回任务。");
+        var task = await db.EscortTasks.Include(t => t.Events).FirstOrDefaultAsync(t => t.Id == id, ct)
+                   ?? throw new KeyNotFoundException("任务不存在。");
+
+        if (task.Status != TaskStatus.Assigned) throw new DomainRuleException("只有已派单任务可以退回。");
+        if (task.TakerId != actor.Id && task.DispatcherId != actor.Id &&
+            !await context.IsAdministrativeAsync(actor.Id, ct))
+            throw new UnauthorizedAccessException("仅承接人、派单人或管理员可退回该任务。");
+
+        task.TakerId = null;
+        task.Status = TaskStatus.Open;
+        task.Events.Add(new TaskEvent
+        {
+            MemberId = actor.Id, Action = "退回", Remark = request.Note?.Trim() ?? ""
+        });
+        await db.SaveChangesAsync(ct);
+        await audit.WriteAsync(actor.Id, "退回任务", "task", task.Code, ClientIp, ClientAgent, ct);
+        return Ok(new { ok = true });
+    }
+
     /// <summary>
     /// 护航任务或接单资质：验收，记录评分与验收意见。
     /// </summary>
