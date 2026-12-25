@@ -57,9 +57,11 @@ final class ExamsController extends Controller
     {
         $this->app->requireAdmin();
         $session = $this->find('exam_sessions', (int) $id, '考场不存在。');
-        if (in_array($session['status'], ['Published', 'Cancelled'], true)) throw new DomainException('该考场已结束。');
+        if ($session['status'] === 'Cancelled') throw new DomainException('已取消的场次不能结束。');
+        if ($session['status'] === 'Published') throw new DomainException('该场次已经结束并公布。');
+        // 结束考场只改变场次状态，不替考生强制交卷：未交卷者在截止时间后
+        // 仍可通过交卷接口提交已保存答案，保留与 ASP.NET 版一致的行为。
         Db::update('exam_sessions', ['status' => 'Published'], 'id = ?', [$session['id']]);
-        Db::update('exam_attempts', ['status' => 'Submitted'], "registration_id IN (SELECT id FROM exam_registrations WHERE session_id = ?) AND status = 'InProgress'", [$session['id']]);
         $this->app->audit('结束考场', 'exam', $session['title']);
         return $this->ok(['ok' => true]);
     }
@@ -302,22 +304,33 @@ final class ExamsController extends Controller
     public function startAttempt(string $id): Response
     {
         $member = $this->app->requireMember();
+        $this->assertActive($member);
         $reg = $this->find('exam_registrations', (int) $id, '报名记录不存在。');
         if ((int) $reg['member_id'] !== (int) $member['id']) throw new \Shuheng\ForbiddenException('只能进入本人的考场。');
         if ($reg['status'] !== 'Admitted') throw new DomainException('尚未核发准考证或已入场。');
         $session = $this->find('exam_sessions', (int) $reg['session_id'], '考场不存在。');
-        $now = Support::now();
-        if ($session['status'] !== 'Scheduled' || $session['ends_at'] < $now) throw new DomainException('考场已关闭。');
-        if ($session['starts_at'] > $now) throw new DomainException('考场尚未开考。');
+        if (!in_array($session['status'], ['Scheduled', 'Ongoing'], true)) {
+            throw new DomainException('本场考试已结束或取消。');
+        }
+        $now = time();
+        $starts = strtotime($session['starts_at']);
+        $ends = strtotime($session['ends_at']);
+        // 入场窗口与 ASP.NET 版一致：开考前十分钟开始入场，开考十五分钟后迟到不得入场。
+        if ($now < $starts - 600) throw new DomainException('尚未到入场时间。');
+        if ($now > $ends) throw new DomainException('本场考试已结束。');
+        if ($now > $starts + 900) throw new DomainException('开考十五分钟后不得入场。');
         $existing = Db::one('SELECT * FROM exam_attempts WHERE registration_id = ? ORDER BY id DESC LIMIT 1', [$reg['id']]);
-        if ($existing) return $this->ok(['id' => $existing['id']]);
+        if ($existing) return $this->ok(['id' => $existing['id'], 'resumed' => true]);
         $id2 = Db::insert('exam_attempts', [
-            'registration_id' => $reg['id'], 'started_at' => $now, 'submitted_at' => '',
+            'registration_id' => $reg['id'], 'started_at' => Support::now(), 'submitted_at' => '',
             'objective_score' => 0, 'subjective_score' => 0, 'total_score' => 0, 'passed' => 0,
             'grader_id' => null, 'graded_at' => '', 'answers_json' => '{}', 'status' => 'InProgress',
-            'remark' => '', 'created_at' => $now,
+            'remark' => '', 'created_at' => Support::now(),
         ]);
-        return $this->ok(['id' => $id2], 201);
+        // 首名考生入场后场次进入进行中，后续考生仍可凭准考证在窗口内入场。
+        Db::update('exam_sessions', ['status' => 'Ongoing'], 'id = ?', [$session['id']]);
+        $this->app->audit('开始答卷', 'member', (string) $session['title'], (int) $member['id']);
+        return $this->ok(['id' => $id2, 'resumed' => false]);
     }
 
     public function attempts(): Response
@@ -461,9 +474,12 @@ final class ExamsController extends Controller
     private function issueCertificateIfPassed(array $reg, array $paper, float $total): void
     {
         if (!$paper['certification_id'] || (int) $reg['level_rank'] <= 0) return;
+        // 只有当前在册会员才能获发证书；停权、封禁或已注销者成绩有效但暂不发证。
+        if (Db::val('SELECT status FROM members WHERE id = ?', [$reg['member_id']]) !== 'Active') return;
         $level = Db::one('SELECT * FROM certification_levels WHERE certification_id = ? AND rank = ?', [$paper['certification_id'], $reg['level_rank']]);
         if (!$level) return;
-        if (Db::exists('certification_holders', "member_id = ? AND certification_id = ? AND level_id = ? AND status = 'Valid'", [$reg['member_id'], $paper['certification_id'], $level['id']])) return;
+        if (Db::exists('certification_holders', "member_id = ? AND certification_id = ? AND level_id = ? AND status = 'Valid' AND expires_at > ?",
+            [$reg['member_id'], $paper['certification_id'], $level['id'], Support::now()])) return;
         $cert = $this->find('certifications', (int) $paper['certification_id'], '认证项目不存在。');
         $no = Sequence::next('CERT-' . $cert['code'], (int) date('Y'));
         Db::insert('certification_holders', [
