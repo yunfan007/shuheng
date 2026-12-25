@@ -24,7 +24,6 @@ public sealed class PlatformOptions
     public string MasterKey { get; set; } = "";
     public bool AutoMigrate { get; set; } = true;
     public bool SeedDemoData { get; set; } = true;
-    public string PublicBaseUrl { get; set; } = "";
 }
 
 /// <summary>
