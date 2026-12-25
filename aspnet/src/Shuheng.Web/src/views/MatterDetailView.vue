@@ -5,14 +5,14 @@
 // 维护：修改交互或接口契约时，请同步 router.js、api.js 与对应接口测试。
 // ─────────────────────────────────────────────────────────────
 import { computed, onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { api, formatDate, money } from '../api'
 import StatusBadge from '../components/StatusBadge.vue'
 
 const route = useRoute()
-const router = useRouter()
 const matter = ref(null)
 const error = ref('')
+const payment = ref('')
 const remark = ref('')
 const result = ref('')
 const comment = ref('')
@@ -41,6 +41,7 @@ const feeText = computed(() => {
 })
 
 async function load() {
+  error.value = ''
   try {
     matter.value = await api.get(`/matters/${route.params.id}`)
     if (matter.value.result) result.value = matter.value.result
@@ -65,11 +66,24 @@ async function complete() {
   } catch (e) { error.value = e.message } finally { busy.value = false }
 }
 
-async function pay() {
-  if (!confirm('确认已收款并开具票据？')) return
+async function pay(wallet) {
+  const item = matter.value
+  if (busy.value || !(wallet ? item.canPayWithWallet : item.canPay)) return
+  const amount = `${money(item.feeAmount)} 元`
+  const action = wallet ? `从本人钱包扣款 ${amount}` : `已收到线下款项 ${amount} 并登记开票`
+  if (!confirm(`事项 ${item.code} · ${item.charge?.project || item.type.name}\n确认${action}？`)) return
   busy.value = true
+  error.value = ''
   try {
-    await api.post(`/matters/${matter.value.id}/pay`, {})
+    // 仅本人显式选择钱包时才传付款方式。线下登记保留原请求，不提交金额或代付账号。
+    const receipt = await api.post(`/matters/${item.id}/pay`, wallet ? { method: 'wallet' } : {})
+    // 先应用回执，再刷新详情；若刷新失败，仍保留票据和已付款状态，避免二次提交。
+    item.canPayWithWallet = item.canPay = item.canCancel = false
+    item.feeStatus = receipt.feeStatus || 'Paid'
+    item.receiptNo = receipt.receiptNo
+    item.charge = receipt.charge || item.charge
+    payment.value = wallet && receipt.balanceCents != null
+      ? `缴费成功，钱包余额 ${money(receipt.balanceCents / 100)} 元。` : '已登记缴费。'
     await load()
   } catch (e) { error.value = e.message } finally { busy.value = false }
 }
@@ -135,7 +149,10 @@ onMounted(load)
 </script>
 
 <template>
-  <div v-if="error" class="alert alert-danger">{{ error }}</div>
+  <div v-if="payment" class="alert alert-success no-print" role="status">{{ payment }}</div>
+  <div v-if="error" class="alert alert-danger" role="alert">{{ error }}
+    <button class="btn btn-link btn-sm" :disabled="busy" @click="load">刷新详情</button>
+  </div>
 
   <div v-if="matter">
     <div class="d-flex flex-wrap justify-content-between align-items-start mb-3">
@@ -239,13 +256,29 @@ onMounted(load)
               <span>{{ matter.feeAmount > 0 ? money(matter.feeAmount) + ' 元' : '不收费' }}</span>
             </div>
             <div class="d-flex justify-content-between py-1"><span class="muted">缴费状态</span><span>{{ feeText }}</span></div>
+            <!-- 老票据缺少收费快照时，不能拿今天的定价依据冒充当时的公示。 -->
+            <div v-if="matter.feeStatus === 'Paid' && !matter.charge" class="muted py-1">历史票据未留存收费快照，请向办理机关核对。</div>
+            <div v-else-if="matter.feeAmount > 0" class="text-break border-top my-2 pt-2">
+              <div>收费项目：{{ matter.charge?.project || matter.type.name }}</div>
+              <div>收款机关：{{ matter.charge?.collector || matter.orgUnit }}</div>
+              <div>收费依据：{{ matter.charge?.basis || matter.type.feeNote || '尚未公示，请联系办理机关' }}</div>
+              <template v-if="matter.charge?.paidAt">
+                <div>收款方式：{{ matter.charge.method === 'wallet' ? '钱包扣款' : '线下登记' }}</div>
+                <div>缴费人：{{ matter.charge.payer }} · 经办：{{ matter.charge.handler }}</div>
+                <div>缴费时间：{{ formatDate(matter.charge.paidAt) }}</div>
+              </template>
+            </div>
             <div class="d-flex justify-content-between py-1" v-if="matter.receiptNo"><span class="muted">票据号</span><span class="mono">{{ matter.receiptNo }}</span></div>
             <div class="d-flex justify-content-between py-1" v-if="matter.certificateNo"><span class="muted">证书号</span><span class="mono">{{ matter.certificateNo }}</span></div>
             <div class="d-flex justify-content-between py-1" v-if="matter.archiveRef"><span class="muted">档号</span><span class="mono">{{ matter.archiveRef }}</span></div>
             <div class="d-flex justify-content-between py-1" v-if="matter.completedAt"><span class="muted">办结</span><span>{{ formatDate(matter.completedAt, false) }}</span></div>
 
             <div class="d-grid gap-2 mt-3 no-print">
-              <button v-if="matter.canPay" class="btn btn-sm btn-warning" :disabled="busy" @click="pay">登记收费并开票</button>
+              <template v-if="matter.canPayWithWallet">
+                <button class="btn btn-sm btn-primary" :disabled="busy" @click="pay(true)">本人钱包缴费 · {{ money(matter.feeAmount) }} 元</button>
+                <RouterLink class="btn btn-sm btn-outline-primary" :to="{ name: 'wallet', query: { matter: matter.id } }">查看余额 / 卡密充值</RouterLink>
+              </template>
+              <button v-if="matter.canPay" class="btn btn-sm btn-warning" :disabled="busy" @click="pay(false)">登记线下收款并开票</button>
               <button v-if="matter.canArchive" class="btn btn-sm btn-outline-secondary" :disabled="busy" @click="archive">归档</button>
               <button v-if="matter.canCancel" class="btn btn-sm btn-outline-danger" :disabled="busy" @click="cancel">撤销</button>
             </div>
@@ -273,4 +306,3 @@ onMounted(load)
     </div>
   </div>
 </template>
-

@@ -33,11 +33,13 @@ async function load() {
 }
 
 function openCreate() {
+  error.value = ''
   Object.assign(form, blank)
   showForm.value = true
 }
 
 function openEdit(type) {
+  error.value = ''
   Object.assign(form, {
     ...type,
     approverRoleCode: type.approverRoleCode || '',
@@ -56,6 +58,11 @@ function addField() {
 }
 
 async function save() {
+  // 收费依据随事项保存，必须在发起和扣款前向申请人公示。
+  if (form.feeAmount > 0 && !form.feeNote.trim()) {
+    error.value = '收费事项须填写收费依据，如价格公告或制度条款。'
+    return
+  }
   busy.value = true
   error.value = ''
   try {
@@ -63,7 +70,7 @@ async function save() {
       code: form.code, name: form.name, category: form.category, description: form.description,
       formSchema: form.formSchema, numberPrefix: form.numberPrefix, slaDays: Number(form.slaDays),
       approvalMode: form.approvalMode, approverRoleCode: form.approverRoleCode || null,
-      feeAmount: Number(form.feeAmount), feeNote: form.feeNote || null,
+      feeAmount: Number(form.feeAmount), feeNote: form.feeNote.trim() || null,
       certificatePrefix: form.certificatePrefix || null,
       requiresAttachment: !!form.requiresAttachment, isActive: !!form.isActive,
       sortOrder: Number(form.sortOrder)
@@ -160,8 +167,8 @@ onMounted(load)
         <label class="form-label small">职务代码</label>
         <input v-model="form.approverRoleCode" class="form-control mono" placeholder="如 SECRETARY" />
       </div>
-      <div class="col-md-4"><label class="form-label small">收费（元）</label><input v-model="form.feeAmount" type="number" step="0.01" class="form-control" /></div>
-      <div class="col-md-4"><label class="form-label small">收费说明</label><input v-model="form.feeNote" class="form-control" /></div>
+      <div class="col-md-4"><label class="form-label small">收费（元）</label><input v-model="form.feeAmount" type="number" min="0" max="1000000" step="0.01" class="form-control" /></div>
+      <div class="col-md-4"><label class="form-label small">收费依据{{ form.feeAmount > 0 ? ' *' : '' }}</label><input v-model="form.feeNote" class="form-control" placeholder="公示文件或制度条款" /></div>
       <div class="col-md-4"><label class="form-label small">出证前缀（留空不出证）</label><input v-model="form.certificatePrefix" class="form-control mono" /></div>
       <div class="col-md-4 d-flex align-items-end gap-4">
         <div class="form-check"><input v-model="form.requiresAttachment" type="checkbox" class="form-check-input" /><label class="form-check-label small">需附件</label></div>
@@ -178,4 +185,3 @@ onMounted(load)
     </div>
   </AppModal>
 </template>
-
