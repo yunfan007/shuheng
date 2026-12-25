@@ -39,7 +39,7 @@ public static class Paging
     public static (int Skip, int Take, int Page, int Size) Normalize(int page, int pageSize)
     {
         var size = Math.Clamp(pageSize <= 0 ? 20 : pageSize, 1, MaxPageSize);
-        var current = Math.Max(1, page);
+        var current = Math.Clamp(page, 1, int.MaxValue / size);
         return ((current - 1) * size, size, current, size);
     }
 }
@@ -188,5 +188,4 @@ public static class Labels
         _ => value.ToString()
     };
 }
-
 

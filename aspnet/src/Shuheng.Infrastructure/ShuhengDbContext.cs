@@ -14,7 +14,7 @@ namespace Shuheng.Infrastructure;
 /// 平台数据上下文。同一模型可落 SQLite（默认，便携部署）或 MySQL（沿用旧库环境）。
 /// 枚举一律以字符串存储，便于跨库迁移与人工查库。
 /// </summary>
-public class ShuhengDbContext(DbContextOptions<ShuhengDbContext> options) : DbContext(options)
+public partial class ShuhengDbContext(DbContextOptions<ShuhengDbContext> options) : DbContext(options)
 {
     public DbSet<OrgUnit> OrgUnits => Set<OrgUnit>();
     public DbSet<Member> Members => Set<Member>();
@@ -87,6 +87,9 @@ public class ShuhengDbContext(DbContextOptions<ShuhengDbContext> options) : DbCo
 
     protected override void OnModelCreating(ModelBuilder b)
     {
+        ConfigureWallet(b);
+        ConfigureCharter(b);
+
         // ---- 机关（自引用树） ----
         b.Entity<OrgUnit>(e =>
         {
@@ -611,5 +614,4 @@ public class ShuhengDbContext(DbContextOptions<ShuhengDbContext> options) : DbCo
         }
     }
 }
-
 

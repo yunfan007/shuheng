@@ -257,8 +257,9 @@ public sealed class ExamsController(
                 paper = s.Paper!.Title, s.PaperId,
                 passScore = s.Paper.PassScore, totalScore = s.Paper.TotalScore,
                 registered = s.Registrations.Count,
-                isOpen = (s.Status == ExamSessionStatus.Scheduled || s.Status == ExamSessionStatus.Ongoing) &&
-                         s.StartsAt <= DateTime.UtcNow && s.EndsAt >= DateTime.UtcNow
+                 // 报名在开考前即可进行；已到开考时间的场次也保留报名入口，后端仍限制结束时间。
+                 isOpen = (s.Status == ExamSessionStatus.Scheduled || s.Status == ExamSessionStatus.Ongoing) &&
+                          s.EndsAt >= DateTime.UtcNow
             })
             .ToListAsync(ct);
 
@@ -524,8 +525,6 @@ public sealed class ExamsController(
         if (registration.Status != RegistrationStatus.Admitted) throw new DomainRuleException("尚未核发准考证。");
         if (registration.Session!.Status is ExamSessionStatus.Cancelled or ExamSessionStatus.Published)
             throw new DomainRuleException("本场考试已结束或取消。");
-        if (registration.Attempt is not null) return Ok(new { registration.Attempt.Id, resumed = true });
-
         var now = DateTime.UtcNow;
         if (now < registration.Session!.StartsAt.AddMinutes(-10))
             throw new DomainRuleException("尚未到入场时间。");
@@ -533,6 +532,7 @@ public sealed class ExamsController(
             throw new DomainRuleException("本场考试已结束。");
         if (now > registration.Session.StartsAt.AddMinutes(15))
             throw new DomainRuleException("开考十五分钟后不得入场。");
+        if (registration.Attempt is not null) return Ok(new { registration.Attempt.Id, resumed = true });
 
         var attempt = new ExamAttempt
         {
@@ -860,5 +860,4 @@ public sealed class ExamsController(
             NotificationType.Exam, "certificate", 0, ct);
     }
 }
-
 

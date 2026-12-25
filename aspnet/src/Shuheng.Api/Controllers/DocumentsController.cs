@@ -114,9 +114,9 @@ public sealed class DocumentsController(
             ownerOrgUnit = document.OwnerOrgUnit?.Name,
             document.OwnerOrgUnitId,
             uploader = document.Uploader?.DisplayName,
-            canEdit = document.UploaderId == member.Id || managed.Contains(document.OwnerOrgUnitId),
+            canEdit = isAdmin || document.UploaderId == member.Id || managed.Contains(document.OwnerOrgUnitId),
             canStamp = document.Status is not (DocumentStatus.Revoked or DocumentStatus.Archived) &&
-                       managed.Contains(document.OwnerOrgUnitId),
+                       (isAdmin || managed.Contains(document.OwnerOrgUnitId)),
             stamps = document.Stamps.Select(s => new
             {
                 s.Id, s.StampName, s.PosX, s.PosY, s.Page, s.AppliedByMemberId, s.Signature, s.CreatedAt
@@ -326,6 +326,7 @@ public sealed class DocumentsController(
         if (document.Status is DocumentStatus.Revoked or DocumentStatus.Archived)
             throw new DomainRuleException("已撤销或已归档的文书不得用印。");
         if (string.IsNullOrWhiteSpace(request.StampName)) throw new DomainRuleException("印章名称不可为空。");
+        if (string.IsNullOrWhiteSpace(request.Signature)) throw new DomainRuleException("用印必须同时提交承办人的电子签名。");
 
         var stamp = new DocumentStamp
         {
@@ -335,7 +336,7 @@ public sealed class DocumentsController(
             PosY = request.PosY,
             Page = request.Page <= 0 ? 1 : request.Page,
             AppliedByMemberId = member.Id,
-            Signature = request.Signature ?? "",
+            Signature = request.Signature.Trim(),
             CreatedAt = DateTime.UtcNow
         };
 
@@ -384,6 +385,8 @@ public sealed class DocumentsController(
         if (document.UploaderId == memberId) return true;
         if (isAdmin) return true;
         if (managed.Contains(document.OwnerOrgUnitId)) return true;
+        // 未公布草稿只对上传人、管理员或所属机关管理者可见，不能因 Visibility.All 泄露。
+        if (document.Status == DocumentStatus.Draft) return false;
 
         // 机密文书不进入「全员/本机关」普通可见性判断：
         // 只允许归属机关成员、指定人员/机关与有权管理者阅读。
@@ -449,7 +452,5 @@ public sealed class DocumentsController(
         return parsed;
     }
 }
-
-
 
 

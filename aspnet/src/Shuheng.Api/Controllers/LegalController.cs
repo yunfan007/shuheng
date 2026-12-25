@@ -294,7 +294,8 @@ public sealed class LegalController(
             throw new DomainRuleException("文书既无条文亦无正文，不宜公布。");
 
         document.Status = LegalDocumentStatus.Published;
-        document.PublishedAt = request?.PublishedAt ?? DateTime.UtcNow;
+        // 公布时间由服务器留痕，不能由请求者伪造历史或未来时间。
+        document.PublishedAt = DateTime.UtcNow;
         document.EffectiveAt ??= request?.EffectiveAt ?? document.PublishedAt;
 
         await db.SaveChangesAsync(ct);
@@ -436,5 +437,4 @@ public sealed class LegalController(
         return Ok(new { ok = true });
     }
 }
-
 

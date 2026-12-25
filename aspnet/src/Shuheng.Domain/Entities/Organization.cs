@@ -96,7 +96,7 @@ public class Appointment
     public int TermNo { get; set; } = 1;
     public DateTime? RevokedAt { get; set; }
     public string Note { get; set; } = "";
-    public bool IsActive => RevokedAt is null && (EndAt is null || EndAt > DateTime.UtcNow);
+    public bool IsActive => RevokedAt is null && StartAt <= DateTime.UtcNow && (EndAt is null || EndAt > DateTime.UtcNow);
 }
 
 /// <summary>
@@ -142,5 +142,4 @@ public class ApprovalStep
     public string Remark { get; set; } = "";
     public DateTime? DecidedAt { get; set; }
 }
-
 

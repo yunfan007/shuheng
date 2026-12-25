@@ -13,6 +13,8 @@
     <ProjectReference Include="..\Shuheng.Infrastructure\Shuheng.Infrastructure.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Seed\charter.json" LogicalName="charter.json" />
+    <Content Remove="Seed\charter.json" />
     <None Update="Seed\**\*.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

@@ -136,9 +136,7 @@ public sealed class AuthController(
         if (member.Status is MemberStatus.Deleted or MemberStatus.Expelled)
             return Ok(new { authenticated = false });
 
-        var appointments = await db.Appointments.AsNoTracking()
-            .Where(a => a.MemberId == member.Id && a.RevokedAt == null &&
-                        (a.EndAt == null || a.EndAt > DateTime.UtcNow))
+        var appointments = await context.ActiveAppointments(member.Id)
             .Include(a => a.Role).Include(a => a.OrgUnit)
             .Select(a => new
             {
@@ -163,7 +161,7 @@ public sealed class AuthController(
             : await db.ApprovalSteps.CountAsync(s =>
                 s.Decision == ApprovalDecision.Pending && s.Application!.Status == ApplicationStatus.Pending &&
                 db.Appointments.Any(a => a.MemberId == member.Id && a.OrgUnitId == s.OrgUnitId &&
-                                         a.RevokedAt == null &&
+                                         a.RevokedAt == null && a.StartAt <= DateTime.UtcNow &&
                                          (a.EndAt == null || a.EndAt > DateTime.UtcNow) &&
                                          a.Role!.IsAdministrative), ct);
 
@@ -213,7 +211,7 @@ public sealed class AuthController(
     }
 
     /// <summary>
-    /// 账户与会话：报名，校验活动开放状态、资格与重复报名。
+    /// 创建待审批账号和入会申请；会籍由后续审批生效。
     /// </summary>
     [HttpPost("register")]
     [AllowAnonymous]
@@ -381,7 +379,6 @@ public sealed class AuthController(
         return Ok(new { ok = true });
     }
 }
-
 
 
 

@@ -21,6 +21,7 @@ public sealed class VoteEligibility(ShuhengDbContext db)
     public async Task<HashSet<int>> EligibleIdsAsync(Vote vote, CancellationToken ct)
     {
         var query = db.Members.AsNoTracking().Where(m => m.Status == MemberStatus.Active);
+        var now = DateTime.UtcNow;
 
         switch (vote.Scope)
         {
@@ -28,10 +29,13 @@ public sealed class VoteEligibility(ShuhengDbContext db)
                 query = query.Where(m => m.OrgUnitId == vote.OrgUnitId);
                 break;
 
+            case VoteScope.OrgUnit:
+                return [];
+
             case VoteScope.OrgUnitTree when vote.OrgUnitId is not null:
             {
                 var orgUnits = await db.OrgUnits.AsNoTracking().ToListAsync(ct);
-                var ids = new List<int> { vote.OrgUnitId.Value };
+                var ids = new HashSet<int> { vote.OrgUnitId.Value };
                 var queue = new Queue<int>();
                 queue.Enqueue(vote.OrgUnitId.Value);
                 while (queue.Count > 0)
@@ -39,23 +43,35 @@ public sealed class VoteEligibility(ShuhengDbContext db)
                     var parent = queue.Dequeue();
                     foreach (var child in orgUnits.Where(u => u.ParentId == parent).Select(u => u.Id))
                     {
-                        ids.Add(child);
-                        queue.Enqueue(child);
+                        // 历史数据若形成环形的上级关系，必须及时停止遍历，防止接口陷入死循环。
+                        if (ids.Add(child)) queue.Enqueue(child);
                     }
                 }
                 query = query.Where(m => m.OrgUnitId != null && ids.Contains(m.OrgUnitId.Value));
                 break;
             }
 
+            case VoteScope.OrgUnitTree:
+                return [];
+
             case VoteScope.RoleCode when !string.IsNullOrWhiteSpace(vote.RoleCode):
                 query = query.Where(m => db.Appointments.Any(a =>
                     a.MemberId == m.Id && a.RevokedAt == null &&
-                    (a.EndAt == null || a.EndAt > DateTime.UtcNow) && a.Role!.Code == vote.RoleCode));
+                     a.StartAt <= now && (a.EndAt == null || a.EndAt > now) &&
+                     a.Role != null && a.Role.Code == vote.RoleCode));
                 break;
+
+            case VoteScope.RoleCode:
+                return [];
+
+            case VoteScope.AllMembers:
+                break;
+
+            default:
+                return [];
         }
 
         return (await query.Select(m => m.Id).ToListAsync(ct)).ToHashSet();
     }
 }
-
 

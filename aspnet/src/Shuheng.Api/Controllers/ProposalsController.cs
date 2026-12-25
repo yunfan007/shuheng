@@ -205,11 +205,16 @@ public sealed class ProposalsController(
              !await db.Roles.AnyAsync(r => r.Code == request.RoleCode)))
             throw new DomainRuleException("请选择有效的投票职务范围。");
 
+        if (proposal.RequiresAssent && request.Scope != VoteScope.AllMembers)
+            throw new DomainRuleException("须经协赞的提案必须提交全体会员大会表决。");
+
         var vote = new Vote
         {
             Title = proposal.Title,
             Description = proposal.Body,
-            Type = proposal.Type == ProposalType.Recall ? VoteType.Recall : VoteType.Proposal,
+            Type = proposal.Type == ProposalType.Recall
+                ? VoteType.Recall
+                : proposal.RequiresAssent ? VoteType.Assent : VoteType.Proposal,
             Threshold = request.Threshold,
             Scope = request.Scope,
             OrgUnitId = orgUnitId,
@@ -251,6 +256,9 @@ public sealed class ProposalsController(
             throw new DomainRuleException("该提案已有结论。");
         if (proposal.Status == ProposalStatus.Voting)
             throw new DomainRuleException("提案正在表决，须待表决结束，不能直接作出结论。");
+        if (proposal.RequiresAssent || proposal.Type is ProposalType.Amendment or ProposalType.Initiative or
+            ProposalType.Rejection or ProposalType.Recall or ProposalType.Sanction)
+            throw new DomainRuleException("该类提案须经全体会员大会表决，不能由管理员直接作出结论。");
 
         proposal.Status = adopt ? ProposalStatus.Adopted : ProposalStatus.Rejected;
         proposal.DecidedAt = DateTime.UtcNow;
@@ -556,6 +564,8 @@ public sealed class ElectionsController(
 
         if (election.Status is not (ElectionStatus.Preparation or ElectionStatus.Candidates))
             throw new DomainRuleException("仅筹备或提名中的选举可以开始投票。");
+        if (election.StartAt is DateTime startAt && startAt > DateTime.UtcNow)
+            throw new DomainRuleException("尚未到选举公告所定的投票开始时间。");
 
         var succession = election.Kind is ElectionKind.PresidentSuccessor or ElectionKind.ViceSuccessor;
         var minimumCandidates = succession ? 3 : Math.Max(2, election.SeatCount);
@@ -571,6 +581,8 @@ public sealed class ElectionsController(
             throw new DomainRuleException("依纲要第十章，选举由全体会员大会以线上全员投票办理，不能限定机关或职务。");
         if (request.OrgUnitId is not null)
             throw new DomainRuleException("全体会员大会选举不隶属于某一机关。");
+        if (request.QuorumRatio != 0.5m)
+            throw new DomainRuleException("选举最低有效投票人数固定为有投票权会员的过半数。");
 
         var bodyName = election.OrgUnit?.Name ?? "选举";
         var termText = election.TermMonths is int term ? $"每届任期 {term} 个月" : "任期依纲要";
@@ -582,6 +594,7 @@ public sealed class ElectionsController(
             Type = VoteType.Election,
             Threshold = VoteThreshold.SimpleMajority,
             Scope = VoteScope.AllMembers,
+            IsAnonymous = true,
             OrgUnitId = null,
             RoleCode = election.Kind switch
             {
@@ -842,8 +855,6 @@ public sealed class ElectionsController(
         return consecutive;
     }
 }
-
-
 
 
 

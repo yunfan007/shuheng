@@ -231,16 +231,19 @@ public sealed class TasksController(
     /// 护航任务或接单资质：分页查询列表，按调用者权限收敛可见范围。
     /// </summary>
     [HttpGet]
-    public async Task<IActionResult> List([FromQuery] string? scope, [FromQuery] Domain.TaskStatus? status,
+    public async Task<IActionResult> List([FromQuery] string? scope, [FromQuery] TaskStatus? status,
         [FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default)
     {
         await ExpireOverdueAsync(ct);
         var member = await context.RequireMemberAsync(ct);
+        var managed = await context.IsAdministrativeAsync(member.Id, ct);
         var query = db.EscortTasks.AsNoTracking().Include(t => t.Taker).Include(t => t.Dispatcher).AsQueryable();
 
         query = scope switch
         {
-            "mine" => query.Where(t => t.TakerId == member.Id || t.DispatcherId == member.Id),
+            "mine" => query.Where(t => t.TakerId == member.Id || t.DispatcherId == member.Id ||
+                                       db.TaskEvents.Any(e => e.TaskId == t.Id && e.MemberId == member.Id &&
+                                                              (e.Action == "报名接单" || e.Action == "Applied"))),
             "open" => query.Where(t => t.Status == TaskStatus.Open),
             _ => query.Where(t => t.Status == TaskStatus.Open || t.TakerId == member.Id ||
                                   t.DispatcherId == member.Id)
@@ -255,10 +258,19 @@ public sealed class TasksController(
             .Select(t => new
             {
                 t.Id, t.Code, t.Title, t.Game, t.Category, t.RequiredLevel, t.Reward, t.Deposit,
-                t.Status, t.Deadline, t.CreatedAt,
-                taker = t.Taker != null ? t.Taker.DisplayName : null,
-                dispatcher = t.Dispatcher != null ? t.Dispatcher.DisplayName : null,
-                t.TakerId, t.DispatcherId
+                 t.Status, t.Deadline, t.CreatedAt,
+                 taker = t.Taker != null ? t.Taker.DisplayName : null,
+                 dispatcher = t.Dispatcher != null ? t.Dispatcher.DisplayName : null,
+                 t.TakerId, t.DispatcherId,
+                 canTake = member.Status == MemberStatus.Active && t.Status == TaskStatus.Open &&
+                           t.TakerId == null && t.DispatcherId != member.Id &&
+                           t.RequiredLevel == QualificationLevel.Small,
+                 canApply = member.Status == MemberStatus.Active && t.Status == TaskStatus.Open &&
+                            t.TakerId == null && t.DispatcherId != member.Id &&
+                            t.RequiredLevel != QualificationLevel.Small &&
+                            !db.TaskEvents.Any(e => e.TaskId == t.Id && e.MemberId == member.Id &&
+                                                    (e.Action == "报名接单" || e.Action == "Applied")),
+                 canManage = managed || t.DispatcherId == member.Id
             })
             .ToListAsync(ct);
 
@@ -285,7 +297,10 @@ public sealed class TasksController(
         var isParticipant = task.DispatcherId == member.Id || task.TakerId == member.Id;
         if (!managed && !isParticipant && task.Status != TaskStatus.Open)
             throw new UnauthorizedAccessException("任务已不在公开招募中，仅当事人与管理员可查看。");
-        var alreadyApplied = events.Any(e => e.MemberId == member.Id && e.Action == "报名接单");
+        // 旧版字段曾记为 Applied，兼容历史记录，避免同一个人重复报名。
+        var alreadyApplied = events.Any(e => e.MemberId == member.Id && (e.Action == "报名接单" || e.Action == "Applied"));
+        var qualified = await HasTaskQualificationAsync(member, task.RequiredLevel, ct);
+        var beforeDeadline = task.Deadline > DateTime.UtcNow;
 
         return Ok(new
         {
@@ -294,12 +309,14 @@ public sealed class TasksController(
             task.StartedAt, task.CompletedAt, task.AcceptanceNote, task.Rating,
             taker = task.Taker?.DisplayName, task.TakerId,
             dispatcher = task.Dispatcher?.DisplayName, task.DispatcherId,
-            canTake = task.Status == TaskStatus.Open && task.TakerId is null &&
+            canTake = qualified && beforeDeadline && task.Status == TaskStatus.Open && task.TakerId is null &&
                       task.DispatcherId != member.Id && task.RequiredLevel == QualificationLevel.Small,
-            canApply = task.Status == TaskStatus.Open && task.TakerId is null &&
+            canApply = qualified && beforeDeadline && task.Status == TaskStatus.Open && task.TakerId is null &&
                        task.DispatcherId != member.Id && task.RequiredLevel != QualificationLevel.Small &&
                        !alreadyApplied,
             canManage = managed || task.DispatcherId == member.Id,
+            applicants = events.Where(e => e.Action == "报名接单" || e.Action == "Applied")
+                .Select(e => new { e.MemberId, name = e.Member?.DisplayName, e.Remark, e.CreatedAt }),
             events = events.Select(e => new
             {
                 e.Id, e.Action, e.Remark, e.CreatedAt, by = e.Member?.DisplayName
@@ -317,9 +334,17 @@ public sealed class TasksController(
         if (member.Status != MemberStatus.Active) throw new DomainRuleException("仅现任会员可发布任务。");
         if (string.IsNullOrWhiteSpace(request.Title)) throw new DomainRuleException("任务标题不可为空。");
         if (string.IsNullOrWhiteSpace(request.Game)) throw new DomainRuleException("游戏名称不可为空。");
+        if (request.Title.Trim().Length > 120) throw new DomainRuleException("任务标题不能超过 120 个字符。");
+        if (request.Game.Trim().Length > 80) throw new DomainRuleException("游戏名称不能超过 80 个字符。");
         if (request.Reward < 0) throw new DomainRuleException("酬金不可为负数。");
         if (request.Deposit is not null && request.Deposit < 0) throw new DomainRuleException("押金不可为负数。");
         if (request.Deadline <= DateTime.UtcNow) throw new DomainRuleException("截止时间须晚于当前时间。");
+        var expectedLevel = LevelForReward(request.Reward);
+        if (request.RequiredLevel != expectedLevel)
+            throw new DomainRuleException($"按酬金 {request.Reward:0.##} 元，任务应归类为 {expectedLevel} 级；请同步调整所需资质。");
+        var expectedDeposit = DepositFor(request.Reward, request.RequiredLevel);
+        if (request.Deposit is not null && Math.Abs(request.Deposit.Value - expectedDeposit) > 0.01m)
+            throw new DomainRuleException($"{request.RequiredLevel}任务押金应为 {expectedDeposit:0.00} 元（大单按酬金10%且最高300元）。");
 
         var now = DateTime.UtcNow;
         var dayPrefix = $"RW-{now:yyyyMMdd}-";
@@ -343,8 +368,8 @@ public sealed class TasksController(
             ClientName = request.ClientName ?? "",
             RequiredLevel = request.RequiredLevel,
             Reward = request.Reward,
-            Deposit = request.Deposit ?? 0m,
-            Deadline = request.Deadline,
+            Deposit = expectedDeposit,
+            Deadline = request.Deadline.ToUniversalTime(),
             DispatcherId = member.Id,
             Status = TaskStatus.Open
         };
@@ -365,6 +390,7 @@ public sealed class TasksController(
     public async Task<IActionResult> Assign(int id, TaskAssignRequest request, CancellationToken ct)
     {
         var actor = await context.RequireMemberAsync(ct);
+        if (actor.Status != MemberStatus.Active) throw new DomainRuleException("仅现任会员可办理任务派单。");
         var task = await db.EscortTasks.Include(t => t.Events).FirstOrDefaultAsync(t => t.Id == id, ct)
                    ?? throw new KeyNotFoundException("任务不存在。");
 
@@ -389,6 +415,9 @@ public sealed class TasksController(
             task.RequiredLevel == QualificationLevel.Large)
             throw new DomainRuleException("该会员大单押金未缴，不能承接大单。");
         await EnsureTaskEligibilityAsync(taker, task.RequiredLevel, ct);
+        if (task.RequiredLevel != QualificationLevel.Small &&
+            !task.Events.Any(e => e.MemberId == taker.Id && (e.Action == "报名接单" || e.Action == "Applied")))
+            throw new DomainRuleException("中单、大单只能从已报名的候选人中派单。");
 
         task.TakerId = taker.Id;
         task.Status = TaskStatus.Assigned;
@@ -460,7 +489,7 @@ public sealed class TasksController(
             throw new DomainRuleException("小单可直接接单，无需报名审核。");
         if (task.Deadline < DateTime.UtcNow) throw new DomainRuleException("任务已过截止时间，不能报名。");
         if (task.DispatcherId == member.Id) throw new DomainRuleException("不得报名自己发布的任务。");
-        if (task.Events.Any(e => e.MemberId == member.Id && e.Action == "报名接单"))
+        if (task.Events.Any(e => e.MemberId == member.Id && (e.Action == "报名接单" || e.Action == "Applied")))
             throw new DomainRuleException("您已报名该任务，请等待审核。");
 
         var qualification = await db.Qualifications.AsNoTracking()
@@ -498,6 +527,7 @@ public sealed class TasksController(
     public async Task<IActionResult> Start(int id, CancellationToken ct)
     {
         var member = await context.RequireMemberAsync(ct);
+        if (member.Status != MemberStatus.Active) throw new DomainRuleException("仅现任会员可开工。");
         var task = await db.EscortTasks.Include(t => t.Events).FirstOrDefaultAsync(t => t.Id == id, ct)
                    ?? throw new KeyNotFoundException("任务不存在。");
 
@@ -519,15 +549,17 @@ public sealed class TasksController(
     public async Task<IActionResult> Submit(int id, TaskNoteRequest request, CancellationToken ct)
     {
         var member = await context.RequireMemberAsync(ct);
+        if (member.Status != MemberStatus.Active) throw new DomainRuleException("仅现任会员可提交验收。");
         var task = await db.EscortTasks.Include(t => t.Events).FirstOrDefaultAsync(t => t.Id == id, ct)
                    ?? throw new KeyNotFoundException("任务不存在。");
 
         if (task.TakerId != member.Id) throw new UnauthorizedAccessException("仅承接人可提交验收。");
         if (task.Status != TaskStatus.InProgress) throw new DomainRuleException("任务不在进行中。");
         if (task.Deadline < DateTime.UtcNow) throw new DomainRuleException("任务已过截止时间，不能提交验收；请与派单人协商。");
+        if (string.IsNullOrWhiteSpace(request.Note)) throw new DomainRuleException("提交验收时请填写完成说明或凭证摘要。");
 
         task.Status = TaskStatus.Submitted;
-        task.Events.Add(new TaskEvent { MemberId = member.Id, Action = "提交验收", Remark = request.Note ?? "" });
+        task.Events.Add(new TaskEvent { MemberId = member.Id, Action = "提交验收", Remark = request.Note.Trim() });
         await db.SaveChangesAsync(ct);
 
         if (task.DispatcherId is not null)
@@ -544,6 +576,7 @@ public sealed class TasksController(
     public async Task<IActionResult> Accept(int id, TaskAcceptRequest request, CancellationToken ct)
     {
         var actor = await context.RequireMemberAsync(ct);
+        if (actor.Status != MemberStatus.Active) throw new DomainRuleException("仅现任会员可验收任务。");
         var task = await db.EscortTasks.Include(t => t.Events).FirstOrDefaultAsync(t => t.Id == id, ct)
                    ?? throw new KeyNotFoundException("任务不存在。");
 
@@ -552,10 +585,11 @@ public sealed class TasksController(
         if (task.Status is not (TaskStatus.Submitted or TaskStatus.Disputed))
             throw new DomainRuleException("任务尚未提交验收或处于争议中，不能直接验收。");
         if (request.Rating is < 0 or > 5) throw new DomainRuleException("评分应为 0 至 5。");
+        if (string.IsNullOrWhiteSpace(request.Note)) throw new DomainRuleException("验收时请填写验收意见。");
 
         task.Status = TaskStatus.Accepted;
         task.CompletedAt = DateTime.UtcNow;
-        task.AcceptanceNote = request.Note ?? "";
+        task.AcceptanceNote = request.Note.Trim();
         task.Rating = request.Rating;
         task.Events.Add(new TaskEvent
         {
@@ -578,6 +612,7 @@ public sealed class TasksController(
     public async Task<IActionResult> Dispute(int id, TaskNoteRequest request, CancellationToken ct)
     {
         var actor = await context.RequireMemberAsync(ct);
+        if (actor.Status != MemberStatus.Active) throw new DomainRuleException("仅现任会员可提出任务争议。");
         var task = await db.EscortTasks.Include(t => t.Events).FirstOrDefaultAsync(t => t.Id == id, ct)
                    ?? throw new KeyNotFoundException("任务不存在。");
 
@@ -606,6 +641,7 @@ public sealed class TasksController(
     public async Task<IActionResult> Cancel(int id, TaskNoteRequest request, CancellationToken ct)
     {
         var actor = await context.RequireMemberAsync(ct);
+        if (actor.Status != MemberStatus.Active) throw new DomainRuleException("仅现任会员可中止任务。");
         var task = await db.EscortTasks.Include(t => t.Events).FirstOrDefaultAsync(t => t.Id == id, ct)
                    ?? throw new KeyNotFoundException("任务不存在。");
 
@@ -613,9 +649,10 @@ public sealed class TasksController(
             throw new UnauthorizedAccessException("仅派单人或管理员可中止任务。");
         if (task.Status is TaskStatus.Accepted or TaskStatus.Cancelled or TaskStatus.Expired)
             throw new DomainRuleException("已验收、已中止或已过期的任务不能再次中止。");
+        if (string.IsNullOrWhiteSpace(request.Note)) throw new DomainRuleException("中止任务必须说明事由。");
 
         task.Status = TaskStatus.Cancelled;
-        task.Events.Add(new TaskEvent { MemberId = actor.Id, Action = "中止", Remark = request.Note ?? "" });
+        task.Events.Add(new TaskEvent { MemberId = actor.Id, Action = "中止", Remark = request.Note.Trim() });
         await db.SaveChangesAsync(ct);
         if (task.TakerId is not null && task.TakerId != actor.Id)
             await notifier.SendAsync(task.TakerId.Value, "任务已中止",
@@ -638,6 +675,37 @@ public sealed class TasksController(
         var error = QualificationRules.EligibilityError(level, member.JoinedAt, now, hasAnySanction, hasRecentSanction);
         if (error is not null) throw new DomainRuleException(error);
     }
+
+    /// <summary>
+    /// 详情页按钮的服务端投影。列表按钮可以乐观展示，但真正接单/报名仍必须再次走此校验。
+    /// </summary>
+    private async Task<bool> HasTaskQualificationAsync(Member member, QualificationLevel level, CancellationToken ct)
+    {
+        if (member.Status != MemberStatus.Active || level == QualificationLevel.None) return false;
+        var qualification = await db.Qualifications.AsNoTracking()
+            .Where(q => q.MemberId == member.Id && q.Status == QualificationStatus.Approved)
+            .OrderByDescending(q => q.Level).ThenByDescending(q => q.Id)
+            .FirstOrDefaultAsync(ct);
+        if (qualification is null || qualification.Level < level) return false;
+        if (level == QualificationLevel.Large && qualification.DepositStatus != "已缴") return false;
+
+        var now = DateTime.UtcNow;
+        var hasAnySanction = await db.DisciplineCases.AsNoTracking().AnyAsync(c =>
+            c.SubjectMemberId == member.Id && c.SanctionType != SanctionType.None, ct);
+        var recentCutoff = now.AddMonths(-2);
+        var hasRecentSanction = await db.DisciplineCases.AsNoTracking().AnyAsync(c =>
+            c.SubjectMemberId == member.Id && c.SanctionType != SanctionType.None &&
+            (c.DecidedAt ?? c.CreatedAt) >= recentCutoff, ct);
+        return QualificationRules.EligibilityError(level, member.JoinedAt, now, hasAnySanction, hasRecentSanction) is null;
+    }
+
+    /// <summary>纲要按酬金确定小/中/大单；一千元边界按更高等级处理，避免低估押金与审核强度。</summary>
+    private static QualificationLevel LevelForReward(decimal reward) =>
+        reward < 300m ? QualificationLevel.Small : reward < 1000m ? QualificationLevel.Medium : QualificationLevel.Large;
+
+    /// <summary>大单押金为酬金 10%，最高 300 元；小单/中单为零。</summary>
+    private static decimal DepositFor(decimal reward, QualificationLevel level) =>
+        level == QualificationLevel.Large ? Math.Round(Math.Min(reward * 0.10m, 300m), 2) : 0m;
 
     /// <summary>将超过截止时间且仍未完成的任务置为过期，避免长期停留在待接单/已派单/进行中。</summary>
     private async Task ExpireOverdueAsync(CancellationToken ct)
@@ -675,5 +743,3 @@ public sealed class TasksController(
         }
     }
 }
-
-

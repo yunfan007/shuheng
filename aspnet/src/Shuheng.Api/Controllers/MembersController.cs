@@ -375,6 +375,14 @@ public sealed class MembersController(
             if (orgUnit.Type.IsGovernanceBody())
                 throw new DomainRuleException("大会、常委会与审计席不设可径行任命之职务；常委会与审计席成员应通过选举产生。");
         }
+        if (orgUnit is not null && !await context.CanManageAsync(actor.Id, orgUnit.Id, ct))
+            throw new UnauthorizedAccessException("只能在本人管辖机关内任命职务。");
+
+        // 角色目录中的 FINANCE 刻意设为非行政职，
+        // 但它与 SYSTEM_ADMIN 一样授予卡密钱包管理能力。
+        // 这两种平台级关键职务只能由会长授予或撤销。
+        if ((role.Code is "FINANCE" or "SYSTEM_ADMIN") && !await context.IsFounderAsync(actor.Id, ct))
+            throw new UnauthorizedAccessException("财务与系统管理员职务只能由会长授予。");
         if (role.IsAdministrative && orgUnit is null)
             throw new DomainRuleException("管理类职务应明确任职机关；普通会员身份不必任命。");
 
@@ -401,6 +409,10 @@ public sealed class MembersController(
         };
         if (expectedOrgCode is not null && orgUnit?.Code != expectedOrgCode)
             throw new DomainRuleException($"「{role.Name}」只能设于其法定机关。");
+        if (role.Code == "SYSTEM_ADMIN" && orgUnit?.Code != "BUREAU_OFFICE")
+            throw new DomainRuleException("系统管理员职务只能设于中央工作局办公室。");
+        if (role.Code == "FINANCE" && orgUnit?.Code is not ("BUREAU_OFFICE" or "SECRETARIAT"))
+            throw new DomainRuleException("财务职务只能设于工作局办公室或中央秘书处。");
 
         var duplicate = await db.Appointments.AnyAsync(a => a.MemberId == request.MemberId &&
                                                            a.RoleId == request.RoleId &&
@@ -460,6 +472,9 @@ public sealed class MembersController(
         if (appointment.Role!.Code is "FOUNDER" or "VICE_FOUNDER")
             throw new DomainRuleException("会长、副会长为中央工作局固定席位，终身在位；除继承程序外不得免职。");
 
+        if ((appointment.Role.Code is "FINANCE" or "SYSTEM_ADMIN") && !await context.IsFounderAsync(actor.Id, ct))
+            throw new UnauthorizedAccessException("财务与系统管理员职务只能由会长撤销。");
+
         if (appointment.Role.Code is "STANDING_COMMITTEE_MEMBER" or "AUDITOR" ||
             appointment.OrgUnit?.SelectionMode is SelectionMode.Elected or SelectionMode.Succession)
             throw new DomainRuleException("选举或继承产生之席位，须经罢免、改选或继承程序出缺，不能以普通免职处理。");
@@ -509,8 +524,6 @@ public sealed class MembersController(
         return at > 0 && at == value.LastIndexOf('@') && at < value.Length - 2 && !value.Contains(' ');
     }
 }
-
-
 
 
 

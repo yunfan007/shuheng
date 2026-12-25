@@ -232,7 +232,9 @@ public sealed class VotesController(
         if (!eligible.Contains(member.Id)) throw new DomainRuleException("您不属于本次表决的应投票人范围。");
 
         vote.Ballots.Add(new VoteBallot { MemberId = member.Id, OptionId = option.Id });
-        vote.TotalEligible = eligible.Count;
+        // 表决进行期间会员状态可能变化，统计时保留开启时的选民快照，
+        // 否则投票率可能超过百分之百。
+        vote.TotalEligible = Math.Max(vote.TotalEligible, eligible.Count);
         await db.SaveChangesAsync(ct);
 
         // 匿名表决之审计只记参与事实，不得把选项写进日志。
@@ -407,30 +409,40 @@ public sealed class VotesController(
                                   ranked[seatCount].VoteCount == winners[^1].VoteCount;
                 var turnout = vote.TotalEligible <= 0 ? 0m : (decimal)vote.Ballots.Count / vote.TotalEligible;
 
-                election.Status = ElectionStatus.Completed;
                 if (!quorumMet)
                 {
                     winners.Clear();
+                    election.Status = ElectionStatus.Candidates;
+                    election.VoteId = null;
+                    election.Deadline = DateTime.UtcNow.AddDays(15);
                     election.ResultJson = System.Text.Json.JsonSerializer.Serialize(new
                     {
                         quorumMet, cast = vote.Ballots.Count, required = requiredVotes,
                         seatCount, tieAtCutoff, winners = Array.Empty<int>(),
+                        rerunBy = election.Deadline,
                         votes = ranked.Select(c => new { c.MemberId, name = c.Member?.DisplayName, c.VoteCount })
                     });
                     vote.ResultSummary = $"投票率 {turnout:P1}，未达法定人数（须 {requiredVotes} 人投票），选举无效。";
                 }
                 else if (tieAtCutoff)
                 {
+                    // 第 188 条要求：在当选名次临界线上出现同票时必须举行第二轮投票。
+                    // 因此保留候选人并重新开放选举。
+                    election.Status = ElectionStatus.Candidates;
+                    election.VoteId = null;
+                    election.Deadline = DateTime.UtcNow.AddDays(7);
                     election.ResultJson = System.Text.Json.JsonSerializer.Serialize(new
                     {
                         quorumMet, cast = vote.Ballots.Count, required = requiredVotes,
                         seatCount, tieAtCutoff, winners = Array.Empty<int>(),
+                        rerunBy = election.Deadline,
                         votes = ranked.Select(c => new { c.MemberId, name = c.Member?.DisplayName, c.VoteCount })
                     });
                     vote.ResultSummary = $"投票率 {turnout:P1}；第 {seatCount} 席出现同票，依纲要须另行复选，本次不作任命。";
                 }
                 else
                 {
+                    election.Status = ElectionStatus.Completed;
                     var applied = await ApplyElectionResultAsync(election, winners, ct);
                     election.ResultAppliedAt = applied ? DateTime.UtcNow : null;
                     election.ResultJson = System.Text.Json.JsonSerializer.Serialize(new
@@ -537,7 +549,6 @@ public sealed class VotesController(
             await CloseAsync(vote, ct);
     }
 }
-
 
 
 

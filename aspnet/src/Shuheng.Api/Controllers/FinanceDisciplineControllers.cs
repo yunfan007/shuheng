@@ -31,6 +31,14 @@ public sealed class FundingController(
     NotificationService notifier, SequenceService sequence,
     OrgHierarchyService hierarchy) : ApiControllerBase
 {
+    // 中央审议、核准及拨付岗位可跨机关阅卷；其他机关的管理权不是全会财务读取权。
+    private Task<bool> IsCommitteeAsync(int id, CancellationToken ct) =>
+        context.ActiveAppointments(id).AnyAsync(a => a.Role!.Code == "COMMITTEE_MEMBER", ct);
+
+    private Task<bool> IsBureauHandlerAsync(int id, CancellationToken ct) =>
+        context.ActiveAppointments(id).AnyAsync(a => a.Role!.Code == "FOUNDER" ||
+            a.Role.Code == "VICE_FOUNDER" || a.Role.Code == "BUREAU_STAFF", ct);
+
     /// <summary>
     /// 资金或纪律业务：分页查询列表，按调用者权限收敛可见范围。
     /// </summary>
@@ -40,14 +48,14 @@ public sealed class FundingController(
     {
         var member = await context.RequireMemberAsync(ct);
         var managed = await hierarchy.ManagedScopeAsync(member.Id, ct);
-        var isAdmin = await context.IsAdministrativeAsync(member.Id, ct);
+        var central = await IsCommitteeAsync(member.Id, ct) || await IsBureauHandlerAsync(member.Id, ct);
 
         var query = db.FundingRequests.AsNoTracking()
             .Include(f => f.Applicant).Include(f => f.OrgUnit).AsQueryable();
 
         if (scope == "mine")
             query = query.Where(f => f.ApplicantMemberId == member.Id);
-        else if (!isAdmin)
+        else if (!central)
             query = query.Where(f => f.ApplicantMemberId == member.Id || managed.Contains(f.OrgUnitId));
 
         if (status is not null) query = query.Where(f => f.Status == status);
@@ -79,25 +87,21 @@ public sealed class FundingController(
             .FirstOrDefaultAsync(f => f.Id == id, ct)
             ?? throw new KeyNotFoundException("资金申请不存在。");
 
-        var isAdmin = await context.IsAdministrativeAsync(member.Id, ct);
-        if (funding.ApplicantMemberId != member.Id && !isAdmin &&
+        var isCommittee = await IsCommitteeAsync(member.Id, ct);
+        var isBureau = await IsBureauHandlerAsync(member.Id, ct);
+        if (funding.ApplicantMemberId != member.Id && !isCommittee && !isBureau &&
             !await context.CanManageAsync(member.Id, funding.OrgUnitId, ct))
             throw new UnauthorizedAccessException("无权查看该申请。");
 
-        var items = JsonSerializer.Deserialize<List<FundingItemInput>>(funding.ItemsJson) ?? [];
+        // 早期样本为 camelCase，控制器历史写入为 PascalCase，票据明细均须正确还原。
+        var items = JsonSerializer.Deserialize<List<FundingItemInput>>(funding.ItemsJson, JsonSerializerOptions.Web) ?? [];
         var isFounder = await context.IsFounderAsync(member.Id, ct);
-        var isCommittee = await db.Appointments.AsNoTracking().AnyAsync(a =>
-            a.MemberId == member.Id && a.RevokedAt == null &&
-            (a.EndAt == null || a.EndAt > DateTime.UtcNow) && a.Role!.Code == "COMMITTEE_MEMBER", ct);
-        var isBureau = await db.Appointments.AsNoTracking().AnyAsync(a =>
-            a.MemberId == member.Id && a.RevokedAt == null &&
-            (a.EndAt == null || a.EndAt > DateTime.UtcNow) && a.Role!.Code == "BUREAU_STAFF", ct);
         var isApplicant = funding.ApplicantMemberId == member.Id;
         var canOrgApprove = !isApplicant && funding.Status == FundingStatus.Submitted &&
                             (isFounder || await context.CanManageAsync(member.Id, funding.OrgUnitId, ct));
         var canCommitteeApprove = !isApplicant && funding.Status == FundingStatus.OrgApproved && (isFounder || isCommittee);
-        var canBureauApprove = !isApplicant && funding.Status == FundingStatus.CommitteeApproved && (isFounder || isBureau);
-        var canPay = !isApplicant && funding.Status == FundingStatus.Approved && (isFounder || isBureau);
+        var canBureauApprove = !isApplicant && funding.Status == FundingStatus.CommitteeApproved && isBureau;
+        var canPay = !isApplicant && funding.Status == FundingStatus.Approved && isBureau;
 
         return Ok(new
         {
@@ -135,14 +139,17 @@ public sealed class FundingController(
             throw new UnauthorizedAccessException("仅本机关管理员可提出资金申请。");
         if (request.Amount <= 0) throw new DomainRuleException("金额应大于零。");
         if (request.Amount > 10_000_000m) throw new DomainRuleException("单笔申请金额不得超过一千万元。");
+        if (request.Amount != decimal.Round(request.Amount, 2)) throw new DomainRuleException("申请金额最多保留两位小数。");
 
         var items = request.Items ?? [];
         if (items.Count > 100) throw new DomainRuleException("费用明细不得超过一百项。");
-        if (items.Any(i => string.IsNullOrWhiteSpace(i.Item)))
+        if (items.Any(i => i == null || string.IsNullOrWhiteSpace(i.Item)))
             throw new DomainRuleException("费用明细项目不可为空。");
         if (items.Any(i => i.UnitPrice < 0 || i.Quantity <= 0))
             throw new DomainRuleException("费用明细单价不可为负，数量应大于零。");
-        var sum = items.Sum(i => i.UnitPrice * i.Quantity);
+        decimal sum;
+        try { sum = items.Sum(i => i.UnitPrice * i.Quantity); }
+        catch (OverflowException) { throw new DomainRuleException("费用明细数值过大，请核对单价及数量。"); }
         if (items.Count > 0 && Math.Round(sum, 2) != Math.Round(request.Amount, 2))
             throw new DomainRuleException($"明细小计 {sum:0.00} 与申请金额 {request.Amount:0.00} 不符。");
 
@@ -225,10 +232,7 @@ public sealed class FundingController(
         var funding = await db.FundingRequests.FirstOrDefaultAsync(f => f.Id == id, ct)
                       ?? throw new KeyNotFoundException("资金申请不存在。");
 
-        if (!await context.IsFounderAsync(actor.Id, ct) &&
-            !await db.Appointments.AnyAsync(a => a.MemberId == actor.Id && a.RevokedAt == null &&
-                                                  (a.EndAt == null || a.EndAt > DateTime.UtcNow) &&
-                                                  a.Role!.Code == "COMMITTEE_MEMBER", ct))
+        if (!await context.IsFounderAsync(actor.Id, ct) && !await IsCommitteeAsync(actor.Id, ct))
             throw new UnauthorizedAccessException("须由委员会成员审核资金申请。");
         if (funding.Status != FundingStatus.OrgApproved)
             throw new DomainRuleException("须先经机关初审通过。");
@@ -256,10 +260,7 @@ public sealed class FundingController(
     public async Task<IActionResult> BureauApprove(int id, FundingOpinionRequest request, CancellationToken ct)
     {
         var actor = await context.RequireAdministrativeAsync(ct);
-        if (!await context.IsFounderAsync(actor.Id, ct) &&
-            !await db.Appointments.AnyAsync(a => a.MemberId == actor.Id && a.RevokedAt == null &&
-                                                  (a.EndAt == null || a.EndAt > DateTime.UtcNow) &&
-                                                  a.Role!.Code == "BUREAU_STAFF", ct))
+        if (!await IsBureauHandlerAsync(actor.Id, ct))
             throw new UnauthorizedAccessException("须由工作局成员核准资金申请。");
         var funding = await db.FundingRequests.FirstOrDefaultAsync(f => f.Id == id, ct)
                       ?? throw new KeyNotFoundException("资金申请不存在。");
@@ -294,10 +295,8 @@ public sealed class FundingController(
                       ?? throw new KeyNotFoundException("资金申请不存在。");
         if (funding.ApplicantMemberId != member.Id && !await context.IsFounderAsync(member.Id, ct))
             throw new UnauthorizedAccessException("仅申请人可撤回资金申请。");
-        if (funding.Status is FundingStatus.Paid or FundingStatus.Rejected)
-            throw new DomainRuleException("已拨付或已驳回的申请不能撤回。");
-        if (funding.Status == FundingStatus.Approved)
-            throw new DomainRuleException("已核准待拨付的申请不能由申请人撤回，请联系工作局。");
+        if (funding.Status is not (FundingStatus.Submitted or FundingStatus.OrgApproved or FundingStatus.CommitteeApproved))
+            throw new DomainRuleException("仅审批中的资金申请可撤回。");
 
         funding.Status = FundingStatus.Withdrawn;
         funding.UpdatedAt = DateTime.UtcNow;
@@ -307,7 +306,7 @@ public sealed class FundingController(
     }
 
     /// <summary>
-    /// 资金或纪律业务：办理付款，校验申请人回避、余额与重复付款。
+    /// 登记对外拨付凭据，不改变会员预存款；经办人只取当前登录会员，不采信客户端传入的姓名。
     /// </summary>
     [HttpPost("{id:int}/pay")]
     public async Task<IActionResult> Pay(int id, FundingPayRequest request, CancellationToken ct)
@@ -315,19 +314,18 @@ public sealed class FundingController(
         var actor = await context.RequireAdministrativeAsync(ct);
         var funding = await db.FundingRequests.FirstOrDefaultAsync(f => f.Id == id, ct)
                       ?? throw new KeyNotFoundException("资金申请不存在。");
-        if (!await context.IsFounderAsync(actor.Id, ct) &&
-            !await db.Appointments.AnyAsync(a => a.MemberId == actor.Id && a.RevokedAt == null &&
-                                                  (a.EndAt == null || a.EndAt > DateTime.UtcNow) &&
-                                                  a.Role!.Code == "BUREAU_STAFF", ct))
+        if (!await IsBureauHandlerAsync(actor.Id, ct))
             throw new UnauthorizedAccessException("须由工作局成员办理拨付。");
 
         if (funding.Status != FundingStatus.Approved) throw new DomainRuleException("须经三级核准后方可付款。");
         if (funding.ApplicantMemberId == actor.Id)
             throw new DomainRuleException("不得为本人提出之资金申请办理拨付。");
 
+        if (string.IsNullOrWhiteSpace(request.Method)) throw new DomainRuleException("须填写拨付方式。");
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         funding.Status = FundingStatus.Paid;
-        funding.PaymentMethod = request.Method ?? "";
-        funding.PaidBy = request.PaidBy ?? actor.DisplayName;
+        funding.PaymentMethod = request.Method.Trim();
+        funding.PaidBy = actor.DisplayName;
         funding.PaidAt = DateTime.UtcNow;
         funding.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
@@ -338,6 +336,7 @@ public sealed class FundingController(
 
         await audit.WriteAsync(actor.Id, "资金拨付", "finance",
             $"{funding.Code} {funding.Amount:0.00}", ClientIp, ClientAgent, ct);
+        await tx.CommitAsync(ct);
         return Ok(new { ok = true });
     }
 }
@@ -842,8 +841,6 @@ public sealed class DisciplineController(
         return await sequence.NextAsync("P", year, ct);
     }
 }
-
-
 
 
 

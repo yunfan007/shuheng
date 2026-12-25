@@ -80,6 +80,10 @@ public sealed class CertificationsController(
         var levelNames = levels.Select(l => l.Name.Trim()).ToHashSet();
         foreach (var level in levels)
         {
+            if (level.Rank <= 0) throw new DomainRuleException("级别序号必须为正整数。");
+            if (level.ValidMonths <= 0) throw new DomainRuleException("证书有效期必须为正数月。");
+            if (level.PassScore <= 0 || level.PassScore > 100)
+                throw new DomainRuleException("及格分必须在 1 至 100 之间。");
             if (!string.IsNullOrWhiteSpace(level.PrerequisiteLevel) &&
                 !levelNames.Contains(level.PrerequisiteLevel.Trim()))
                 throw new DomainRuleException($"级别「{level.Name}」之前置级别不存在。");
@@ -171,6 +175,7 @@ public sealed class CertificationsController(
         var certification = await db.Certifications.Include(c => c.Levels)
                                 .FirstOrDefaultAsync(c => c.Id == request.CertificationId, ct)
                             ?? throw new DomainRuleException("认证项目不存在。");
+        if (!certification.IsActive) throw new DomainRuleException("认证项目已停用。");
         var level = certification.Levels.FirstOrDefault(l => l.Rank == request.LevelRank)
                     ?? throw new DomainRuleException("认证级别不存在。");
         var member = await db.Members.FirstOrDefaultAsync(m => m.Id == request.MemberId, ct)
@@ -340,12 +345,7 @@ public sealed class CertificationsController(
                 : holder.Status == HolderStatus.Revoked ? "已撤销"
                 : holder.ExpiresAt <= DateTime.UtcNow ? "已过期" : "已暂停",
             certification = holder.Certification?.Name,
-            level = holder.Level?.Name,
-            holder = holder.Member?.DisplayName,
-            issuedAt = holder.IssuedAt,
-            expiresAt = holder.ExpiresAt
+            level = holder.Level?.Name
         });
     }
 }
-
-

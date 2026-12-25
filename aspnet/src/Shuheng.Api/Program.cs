@@ -5,8 +5,11 @@
 // ─────────────────────────────────────────────────────────────
 
 using System.IO.Compression;
+using System.Security.Claims;
 using System.Text.Json.Serialization;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.EntityFrameworkCore;
 using Shuheng.Api.Auth;
@@ -15,6 +18,17 @@ using Shuheng.Infrastructure;
 using Shuheng.Infrastructure.Platform;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// 兼容部署文档中的短环境变量名，避免指定了生产库或禁用演示数据却仍使用默认配置。
+foreach (var (variable, key) in new[]
+{
+    ("SHUHENG_DB_PROVIDER", "Database:Provider"), ("SHUHENG_CONNECTION", "ConnectionStrings:Default"),
+    ("SHUHENG_SEED_DEMO", "Platform:SeedDemoData"), ("SHUHENG_UPLOAD_ROOT", "Platform:UploadRoot")
+})
+{
+    var value = Environment.GetEnvironmentVariable(variable);
+    if (!string.IsNullOrWhiteSpace(value)) builder.Configuration[key] = value;
+}
 
 builder.Services.AddShuhengInfrastructure(builder.Configuration);
 
@@ -42,6 +56,14 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
     });
 
 builder.Services.AddAuthorization();
+// 按已认证的会员编号限流，不信任客户端自报的 IP；多实例部署还应在入口集中限流。
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("wallet-redeem", http => RateLimitPartition.GetFixedWindowLimiter(
+        http.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "anonymous",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1) }));
+});
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<MemberContext>();
 builder.Services.AddScoped<PendingMemberFilter>();
@@ -89,6 +111,7 @@ app.UseExceptionHandler(handler => handler.Run(async context =>
     var status = feature?.Error switch
     {
         DomainRuleException => StatusCodes.Status400BadRequest,
+        DbUpdateConcurrencyException => StatusCodes.Status409Conflict,
         UnauthorizedAccessException => StatusCodes.Status403Forbidden,
         KeyNotFoundException => StatusCodes.Status404NotFound,
         _ => StatusCodes.Status500InternalServerError
@@ -98,6 +121,7 @@ app.UseExceptionHandler(handler => handler.Run(async context =>
         400 => "请求不符合规则",
         403 => "无权办理",
         404 => "对象不存在",
+        409 => "状态已变更，请刷新后重试。",
         _ => "服务器内部错误"
     };
 
@@ -113,9 +137,12 @@ app.UseExceptionHandler(handler => handler.Run(async context =>
         type = "about:blank",
         title = title,
         status,
-        detail = status == StatusCodes.Status500InternalServerError
-            ? "服务器内部错误，请稍后重试或联系管理员。"
-            : feature?.Error.Message ?? "未知错误"
+        detail = status switch
+        {
+            500 => "服务器内部错误，请稍后重试或联系管理员。",
+            409 => title,
+            _ => feature?.Error.Message ?? "未知错误"
+        }
     });
 }));
 
@@ -153,6 +180,7 @@ app.UseStaticFiles(new StaticFileOptions
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseMiddleware<CsrfMiddleware>();
+app.UseRateLimiter();
 
 app.MapControllers();
 app.MapGet("/api/health", () => Results.Ok(new
@@ -191,6 +219,7 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<ShuhengDbContext>();
     await db.Database.EnsureCreatedAsync();
     await JudicialSchemaUpgrade.EnsureAsync(db, app.Logger);
+    await CharterSchemaUpgrade.EnsureAsync(db);
 
     var options = scope.ServiceProvider.GetRequiredService<PlatformOptions>();
     Directory.CreateDirectory(options.UploadRoot);
@@ -198,6 +227,8 @@ using (var scope = app.Services.CreateScope())
     var seeder = scope.ServiceProvider.GetRequiredService<DatabaseSeeder>();
     await seeder.SeedAsync();
     await JudicialSeeder.SeedAsync(db);
+    // 钱包升级会补充财务职务，必须先让初始种子建立组织和基础职务。
+    await WalletSchemaUpgrade.EnsureAsync(db);
 }
 
 app.Run();
@@ -206,5 +237,3 @@ app.Run();
 /// 应用启动与请求管线。注册数据库、认证 Cookie、控制器、过滤器、异常映射和静态前端托管；启动时创建 App_Data 并执行种子，保证首次运行即可登录。
 /// </summary>
 public partial class Program;
-
-

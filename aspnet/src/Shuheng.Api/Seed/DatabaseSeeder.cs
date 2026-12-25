@@ -28,6 +28,9 @@ public sealed class DatabaseSeeder(
 {
     public const string DefaultPassword = "Dfrisc@2026!";
 
+    // 演示会员共享初始化口令，故配置开关只能在开发环境生效，不能在正式库创建演示特权账号。
+    private bool SeedDemo => environment.IsDevelopment() && config.GetValue("Platform:SeedDemoData", true);
+
     public async Task SeedAsync(CancellationToken ct = default)
     {
         if (await db.Members.AnyAsync(ct))
@@ -45,8 +48,11 @@ public sealed class DatabaseSeeder(
         await SeedMatterTypesAsync(ct);
         await SeedCodeTablesAsync(ct);
         await SeedCertificationAsync(ct);
-        await SeedExamAsync(ct);
-        await SeedDemoBusinessAsync(units, members, ct);
+        if (SeedDemo)
+        {
+            await SeedExamAsync(ct);
+            await SeedDemoBusinessAsync(units, members, ct);
+        }
         await SeedSettingsAsync(ct);
 
         await tx.CommitAsync(ct);
@@ -171,6 +177,9 @@ public sealed class DatabaseSeeder(
         IReadOnlyDictionary<string, OrgUnit> units, IReadOnlyDictionary<string, Role> roles, CancellationToken ct)
     {
         var founderPassword = config["Platform:FounderPassword"];
+        if (!SeedDemo && (string.IsNullOrWhiteSpace(founderPassword) || founderPassword.Length < 12 ||
+                          founderPassword.Trim() == DefaultPassword))
+            throw new InvalidOperationException("初始化正式库须设置 Platform__FounderPassword（至少 12 位且不得使用演示口令）。");
         if (string.IsNullOrWhiteSpace(founderPassword)) founderPassword = DefaultPassword;
         var passwordHash = hasher.Hash(founderPassword);
 
@@ -186,12 +195,21 @@ public sealed class DatabaseSeeder(
             Category = category,
             Status = MemberStatus.Active,
             IsFounder = founder,
-            ForcePasswordChange = founder && !environment.IsDevelopment(),
-            JoinedAt = DateTime.UtcNow.AddYears(-1),
+            ForcePasswordChange = founder && !SeedDemo,
+            JoinedAt = SeedDemo ? DateTime.UtcNow.AddYears(-1) : DateTime.UtcNow,
             Contact = email
         };
 
         var founder = Make("founder", "会长", "founder@example.org", "BUREAU", MemberCategory.Institutional, true);
+        if (!SeedDemo)
+        {
+            db.Members.Add(founder);
+            await db.SaveChangesAsync(ct);
+            Appoint(founder, "FOUNDER", "BUREAU", true);
+            await db.SaveChangesAsync(ct);
+            return new Dictionary<string, Member> { ["founder"] = founder };
+        }
+
         var vice = Make("vice", "副会长", "vice@example.org", "BUREAU", MemberCategory.Institutional);
         var bureau = Make("bureau", "局务秘书", "bureau@example.org", "BUREAU_OFFICE", MemberCategory.Institutional);
         var judge = Make("judge", "工委会委员", "judge@example.org", "COMMITTEE", MemberCategory.Institutional);
@@ -212,7 +230,7 @@ public sealed class DatabaseSeeder(
                 MemberId = m.Id,
                 RoleId = roles[roleCode].Id,
                 OrgUnitId = orgCode is null ? null : units[orgCode].Id,
-                StartAt = DateTime.UtcNow.AddYears(-1),
+                StartAt = SeedDemo ? DateTime.UtcNow.AddYears(-1) : DateTime.UtcNow,
                 Note = top ? "首任" : ""
             });
 
@@ -855,5 +873,4 @@ public sealed class DatabaseSeeder(
         await db.SaveChangesAsync(ct);
     }
 }
-
 

@@ -21,8 +21,8 @@ public sealed class OrgHierarchyService(ShuhengDbContext db)
         var map = await ParentMapAsync(ct);
         var result = new List<int>();
         var current = orgUnitId;
-        var guard = 0;
-        while (map.TryGetValue(current, out var parent) && parent is not null && guard++ < 64)
+        var visited = new HashSet<int> { orgUnitId };
+        while (map.TryGetValue(current, out var parent) && parent is not null && visited.Add(parent.Value))
         {
             result.Add(parent.Value);
             current = parent.Value;
@@ -33,20 +33,20 @@ public sealed class OrgHierarchyService(ShuhengDbContext db)
     public async Task<IReadOnlyList<int>> DescendantsAsync(int orgUnitId, CancellationToken ct = default)
     {
         var map = await ParentMapAsync(ct);
-        var result = new List<int>();
-        var queue = new Queue<int>();
-        queue.Enqueue(orgUnitId);
-        var guard = 0;
-        while (queue.Count > 0 && guard++ < 10_000)
+        return Expand(map, [orgUnitId]).Skip(1).ToArray();
+    }
+
+    // 多个任职根共用一张邻接表；每个节点至多入队一次，历史环形数据也能收敛。
+    private static IEnumerable<int> Expand(Dictionary<int, int?> map, IEnumerable<int> roots)
+    {
+        var children = map.ToLookup(p => p.Value, p => p.Key);
+        var seen = new HashSet<int>(roots);
+        var queue = new Queue<int>(seen);
+        while (queue.TryDequeue(out var id))
         {
-            var current = queue.Dequeue();
-            foreach (var child in map.Where(kv => kv.Value == current).Select(kv => kv.Key))
-            {
-                result.Add(child);
-                queue.Enqueue(child);
-            }
+            yield return id;
+            foreach (var child in children[id]) if (seen.Add(child)) queue.Enqueue(child);
         }
-        return result;
     }
 
     /// <summary>管辖范围：本人任管理职之机关及其全部下级。</summary>
@@ -58,7 +58,8 @@ public sealed class OrgHierarchyService(ShuhengDbContext db)
         if (!active) return [];
 
         var isFounder = await db.Appointments.AsNoTracking().AnyAsync(a =>
-            a.MemberId == memberId && a.RevokedAt == null &&
+            a.MemberId == memberId && a.RevokedAt == null && a.StartAt <= DateTime.UtcNow &&
+            (a.OrgUnitId == null || a.OrgUnit!.IsActive) &&
             (a.EndAt == null || a.EndAt > DateTime.UtcNow) &&
             a.Role!.Code == "FOUNDER", ct);
         if (isFounder)
@@ -66,20 +67,17 @@ public sealed class OrgHierarchyService(ShuhengDbContext db)
                 .ToHashSet();
 
         var orgUnitIds = await db.Appointments.AsNoTracking()
-            .Where(a => a.MemberId == memberId && a.RevokedAt == null &&
+            .Where(a => a.MemberId == memberId && a.RevokedAt == null && a.StartAt <= DateTime.UtcNow &&
+                        a.OrgUnit!.IsActive && a.Role!.Code != "STANDING_COMMITTEE_MEMBER" &&
                         (a.EndAt == null || a.EndAt > DateTime.UtcNow) &&
                         a.Role!.IsAdministrative && a.OrgUnitId != null)
             .Select(a => a.OrgUnitId!.Value)
             .Distinct()
             .ToListAsync(ct);
 
-        var scope = new HashSet<int>();
-        foreach (var orgUnitId in orgUnitIds)
-        {
-            scope.Add(orgUnitId);
-            foreach (var child in await DescendantsAsync(orgUnitId, ct)) scope.Add(child);
-        }
-        return scope;
+        if (orgUnitIds.Count == 0) return [];
+        var map = await db.OrgUnits.AsNoTracking().Where(u => u.IsActive).ToDictionaryAsync(u => u.Id, u => u.ParentId, ct);
+        return Expand(map, orgUnitIds).ToHashSet();
     }
 
     public async Task<bool> CanManageAsync(int memberId, int orgUnitId, CancellationToken ct = default)
@@ -134,14 +132,18 @@ public sealed class NotificationService(ShuhengDbContext db)
         NotificationType type, string relatedType = "", int? relatedId = null, CancellationToken ct = default)
     {
         var memberIds = await db.Appointments.AsNoTracking()
-            .Where(a => a.OrgUnitId == orgUnitId && a.RevokedAt == null && a.Role!.IsAdministrative)
+            .Where(a => a.OrgUnitId == orgUnitId && a.RevokedAt == null && a.Role!.IsAdministrative &&
+                        a.StartAt <= DateTime.UtcNow && (a.EndAt == null || a.EndAt > DateTime.UtcNow) &&
+                        a.Member!.Status == MemberStatus.Active && a.OrgUnit!.IsActive)
             .Select(a => a.MemberId)
             .Distinct()
             .ToListAsync(ct);
 
-        foreach (var memberId in memberIds)
-            await SendAsync(memberId, title, content, type, relatedType, relatedId, ct);
+        if (memberIds.Count == 0) return;
+        var now = DateTime.UtcNow;
+        db.Notifications.AddRange(memberIds.Select(id => new Notification { MemberId = id, Title = title,
+            Content = content, Type = type, RelatedType = relatedType, RelatedId = relatedId, CreatedAt = now }));
+        await db.SaveChangesAsync(ct);
     }
 }
-
 

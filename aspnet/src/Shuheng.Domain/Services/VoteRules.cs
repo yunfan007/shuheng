@@ -38,13 +38,23 @@ public static class VoteTallyCalculator
         VoteThreshold threshold,
         decimal quorumRatio)
     {
-        var approve = countsByValue.GetValueOrDefault("yes");
-        var oppose = countsByValue.GetValueOrDefault("no");
-        var abstain = countsByValue.GetValueOrDefault("abstain");
+        eligible = Math.Max(0, eligible);
+        var approve = Math.Max(0, countsByValue.GetValueOrDefault("yes"));
+        var oppose = Math.Max(0, countsByValue.GetValueOrDefault("no"));
+        var abstain = Math.Max(0, countsByValue.GetValueOrDefault("abstain"));
         var cast = approve + oppose + abstain;
 
         var turnout = eligible <= 0 ? 0m : Math.Round((decimal)cast / eligible, 4, MidpointRounding.AwayFromZero);
-        var required = quorumRatio <= 0m ? 0 : (int)Math.Ceiling(eligible * quorumRatio);
+        quorumRatio = Math.Clamp(quorumRatio, 0m, 1m);
+        // The Charter says "过半数出席" for an assembly/election quorum.
+        // 若用 Ceil(eligible * .5)，偶数选民中恰好半数也会被误算为达到法定人数，
+        // 所以常见比例 0.5 必须保持“严格过半”。其他自定义比例
+        // 则按配置比例向上取整。
+        var required = quorumRatio <= 0m
+            ? 0
+            : quorumRatio == 0.5m
+                ? eligible / 2 + 1
+                : (int)Math.Ceiling(eligible * quorumRatio);
         var quorumMet = cast >= required;
 
         var valid = approve + oppose;
@@ -54,7 +64,8 @@ public static class VoteTallyCalculator
         {
             VoteThreshold.SimpleMajority => approve > oppose,
             VoteThreshold.TwoThirds => approve * 3 >= valid * 2,
-            VoteThreshold.Unanimous => oppose == 0 && approve > 0,
+            // 弃权不等于同意。
+            VoteThreshold.Unanimous => oppose == 0 && abstain == 0 && approve > 0,
             _ => approve > oppose
         };
 
@@ -110,5 +121,4 @@ public static class GovernanceDefaults
     public const int LogRetentionMonths = 6;
     public const int BookNumberSlaWorkdays = 5;
 }
-
 

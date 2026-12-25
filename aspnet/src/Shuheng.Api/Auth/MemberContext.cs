@@ -39,16 +39,22 @@ public sealed class MemberContext(IHttpContextAccessor accessor, ShuhengDbContex
         return member;
     }
 
+    /// <summary>统一按 [开始, 结束) 判断有效任职；未来任命不能提前生效。</summary>
+    public IQueryable<Domain.Entities.Appointment> ActiveAppointments(int memberId)
+    {
+        var now = DateTime.UtcNow;
+        return db.Appointments.AsNoTracking().Where(a => a.MemberId == memberId &&
+            a.Member!.Status == Domain.MemberStatus.Active && a.RevokedAt == null && a.StartAt <= now &&
+            (a.EndAt == null || a.EndAt > now) && (a.OrgUnitId == null || a.OrgUnit!.IsActive));
+    }
+
     /// <summary>
     /// 是否具有日常行政管理权。除「在任 + 管理类职务」外，还必须处于在册状态：
     /// 停权、封禁期间即使名义上仍有职务，也不得查看全量数据或代办管理事项。
     /// 常委会是大会的非常设监督机构，不是日常行政层级，故其委员不因该职务取得行政管理权。
     /// </summary>
     public async Task<bool> IsAdministrativeAsync(int memberId, CancellationToken ct = default) =>
-        await db.Appointments.AsNoTracking().AnyAsync(a =>
-            a.MemberId == memberId && a.RevokedAt == null &&
-            (a.EndAt == null || a.EndAt > DateTime.UtcNow) &&
-            a.Member!.Status == Domain.MemberStatus.Active &&
+        await ActiveAppointments(memberId).AnyAsync(a =>
             a.Role!.IsAdministrative &&
             a.Role.Code != "STANDING_COMMITTEE_MEMBER", ct);
 
@@ -57,48 +63,29 @@ public sealed class MemberContext(IHttpContextAccessor accessor, ShuhengDbContex
     /// 但清理日志仍只允许日常管理员办理，读与删不能混为一谈。
     /// </summary>
     public async Task<bool> IsOversightAsync(int memberId, CancellationToken ct = default) =>
-        await db.Appointments.AsNoTracking().AnyAsync(a =>
-            a.MemberId == memberId && a.RevokedAt == null &&
-            (a.EndAt == null || a.EndAt > DateTime.UtcNow) &&
-            a.Member!.Status == Domain.MemberStatus.Active &&
+        await ActiveAppointments(memberId).AnyAsync(a =>
             (a.Role!.Code == "AUDITOR" || a.Role.Code == "STANDING_COMMITTEE_MEMBER"), ct);
 
     public async Task<bool> IsFounderAsync(int memberId, CancellationToken ct = default) =>
-        await db.Appointments.AsNoTracking().AnyAsync(a =>
-            a.MemberId == memberId && a.RevokedAt == null &&
-            (a.EndAt == null || a.EndAt > DateTime.UtcNow) &&
-            a.Role!.Code == "FOUNDER" && a.Member!.Status == Domain.MemberStatus.Active, ct);
+        await ActiveAppointments(memberId).AnyAsync(a => a.Role!.Code == "FOUNDER", ct);
 
     /// <summary>中央工作委员会司法职权：会长、工作委员会委员、秘书处秘书。</summary>
     public async Task<bool> IsJudicialAsync(int memberId, CancellationToken ct = default) =>
-        await IsFounderAsync(memberId, ct) || await db.Appointments.AsNoTracking().AnyAsync(a =>
-            a.MemberId == memberId && a.RevokedAt == null &&
-            (a.EndAt == null || a.EndAt > DateTime.UtcNow) &&
-            a.Member!.Status == Domain.MemberStatus.Active &&
-            (a.Role!.Code == "COMMITTEE_MEMBER" || a.Role.Code == "SECRETARY"), ct);
+        await ActiveAppointments(memberId).AnyAsync(a =>
+            a.Role!.Code == "FOUNDER" || a.Role.Code == "COMMITTEE_MEMBER" || a.Role.Code == "SECRETARY", ct);
 
     /// <summary>公诉职权：会长与中央工作委员会委员。</summary>
     public async Task<bool> IsProsecutorAsync(int memberId, CancellationToken ct = default) =>
-        await IsFounderAsync(memberId, ct) || await db.Appointments.AsNoTracking().AnyAsync(a =>
-            a.MemberId == memberId && a.RevokedAt == null &&
-            (a.EndAt == null || a.EndAt > DateTime.UtcNow) &&
-            a.Member!.Status == Domain.MemberStatus.Active &&
-            a.Role!.Code == "COMMITTEE_MEMBER", ct);
+        await ActiveAppointments(memberId).AnyAsync(a => a.Role!.Code == "FOUNDER" || a.Role.Code == "COMMITTEE_MEMBER", ct);
 
     /// <summary>中央工作局：会长、副会长。赦免、上诉、复核与接管司法之权。</summary>
     public async Task<bool> IsBureauAsync(int memberId, CancellationToken ct = default) =>
-        await db.Appointments.AsNoTracking().AnyAsync(a =>
-            a.MemberId == memberId && a.RevokedAt == null &&
-            (a.EndAt == null || a.EndAt > DateTime.UtcNow) &&
-            a.Member!.Status == Domain.MemberStatus.Active &&
+        await ActiveAppointments(memberId).AnyAsync(a =>
             (a.Role!.Code == "FOUNDER" || a.Role.Code == "VICE_FOUNDER"), ct);
 
     /// <summary>司法监察员。可由专门职务或审计职务兼任；会长不兼任监察员。</summary>
     public async Task<bool> IsJudicialInspectorAsync(int memberId, CancellationToken ct = default) =>
-        await db.Appointments.AsNoTracking().AnyAsync(a =>
-            a.MemberId == memberId && a.RevokedAt == null &&
-            (a.EndAt == null || a.EndAt > DateTime.UtcNow) &&
-            a.Member!.Status == Domain.MemberStatus.Active &&
+        await ActiveAppointments(memberId).AnyAsync(a =>
             (a.Role!.Code == "JUDICIAL_INSPECTOR" || a.Role.Code == "AUDITOR"), ct);
 
     public async Task<Domain.Entities.Member> RequireJudicialAsync(CancellationToken ct = default)
@@ -168,9 +155,7 @@ public sealed class MemberContext(IHttpContextAccessor accessor, ShuhengDbContex
 
     public async Task SignInAsync(HttpContext http, Domain.Entities.Member member, bool persistent = false)
     {
-        var roles = await db.Appointments.AsNoTracking()
-            .Where(a => a.MemberId == member.Id && a.RevokedAt == null &&
-                        (a.EndAt == null || a.EndAt > DateTime.UtcNow))
+        var roles = await ActiveAppointments(member.Id)
             .Select(a => a.Role!.Code)
             .Distinct()
             .ToListAsync();
@@ -192,5 +177,4 @@ public sealed class MemberContext(IHttpContextAccessor accessor, ShuhengDbContex
             });
     }
 }
-
 
