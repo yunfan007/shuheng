@@ -120,8 +120,8 @@ display_errors = Off
 log_errors = On
 error_log = /var/www/shuheng/storage/logs/php-error.log
 
-upload_max_filesize = 32M
-post_max_size = 40M
+upload_max_filesize = 52M
+post_max_size = 60M
 max_execution_time = 120
 max_input_time = 120
 memory_limit = 256M
@@ -177,8 +177,8 @@ clear_env = no
 ; 防止单个请求无限占用
 request_terminate_timeout = 120s
 
-php_admin_value[upload_max_filesize] = 32M
-php_admin_value[post_max_size] = 40M
+php_admin_value[upload_max_filesize] = 52M
+php_admin_value[post_max_size] = 60M
 php_admin_value[memory_limit] = 256M
 php_admin_value[error_log] = /var/www/shuheng/storage/logs/php-error.log
 php_admin_flag[log_errors] = On
@@ -211,7 +211,7 @@ server {
     ssl_certificate     /etc/letsencrypt/live/shuheng.example.org/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/shuheng.example.org/privkey.pem;
 
-    client_max_body_size 40m;
+    client_max_body_size 60m;
 
     # 安全响应头；按需调整 CSP
     add_header X-Content-Type-Options nosniff always;
