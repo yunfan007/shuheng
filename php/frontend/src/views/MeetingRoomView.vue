@@ -31,6 +31,7 @@ async function load(silent = false) {
       meeting.value.participants = data.participants
       meeting.value.canPost = data.canPost
       meeting.value.canHost = data.canHost
+      if (data.joined !== undefined) meeting.value.joined = data.joined
       if (data.minutes !== undefined && meeting.value.status === 'Ended') minutes.value = data.minutes || ''
     } else {
       meeting.value = data
@@ -50,6 +51,11 @@ async function scrollDown() {
 
 async function join() {
   try { await api.post(`/meetings/${meeting.value.id}/join`); await load(true) } catch (e) { error.value = e.message }
+}
+
+async function leave() {
+  if (!confirm('确认离开会议？离会后将不能再发言，可再次签到入场。')) return
+  try { await api.post(`/meetings/${meeting.value.id}/leave`); await load(true) } catch (e) { error.value = e.message }
 }
 
 async function start() {
@@ -117,7 +123,8 @@ onUnmounted(() => clearInterval(timer))
       </div>
       <div class="d-flex gap-2 align-items-center">
         <StatusBadge :status="meeting.status" :label="meeting.status === 'Active' ? '进行中' : meeting.status === 'Scheduled' ? '待召开' : meeting.status === 'Ended' ? '已结束' : '已取消'" />
-        <button v-if="['Scheduled', 'Active'].includes(meeting.status)" class="btn btn-sm btn-outline-primary" @click="join">签到</button>
+        <button v-if="['Scheduled', 'Active'].includes(meeting.status) && !meeting.joined" class="btn btn-sm btn-outline-primary" @click="join">签到</button>
+        <button v-if="['Scheduled', 'Active'].includes(meeting.status) && meeting.joined" class="btn btn-sm btn-outline-secondary" @click="leave">离会</button>
         <button v-if="meeting.canHost && meeting.status === 'Scheduled'" class="btn btn-sm btn-primary" @click="start">宣布开会</button>
         <button v-if="meeting.canHost && meeting.status === 'Scheduled'" class="btn btn-sm btn-outline-danger" @click="cancelMeeting">取消会议</button>
         <button v-if="meeting.canHost && meeting.status === 'Active'" class="btn btn-sm btn-outline-danger" @click="end">宣布闭会</button>

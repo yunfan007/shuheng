@@ -1,16 +1,17 @@
 <script setup>
 // ─────────────────────────────────────────────────────────────
 // 文件：AuditView.vue
-// 说明：审计日志页。仅管理员可见，支持按分类、关键字和时间筛选；日志是只读事实记录，不提供修改或删除入口。
+// 说明：审计日志页。审计员、常委会委员与管理员可读，支持按分类、关键字和时间筛选；日志是只读事实记录，不提供修改或删除入口，清理仍只允许管理员。
 // 维护：修改交互或接口契约时，请同步 router.js、api.js 与对应接口测试。
 // ─────────────────────────────────────────────────────────────
-import { onMounted, reactive, computed } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { api, formatDate } from '../api'
 import { session } from '../store'
 import Pagination from '../components/Pagination.vue'
 
 const state = reactive({ items: [], total: 0, page: 1, pageSize: 50, category: '', q: '', categories: [], error: '' })
-const isAdmin = computed(() => !!session.user?.isAdmin || !!session.user?.isFounder)
+// 审计员/常委会委员可读，清理仍只允许日常管理员；按钮显隐仅是体验，后端会再次校验。
+const canPrune = computed(() => !!(session.user?.isAdmin || session.user?.isFounder))
 
 async function load() {
   try {
@@ -43,7 +44,7 @@ onMounted(load)
     <input v-model="state.q" class="form-control form-control-sm" style="max-width: 240px" placeholder="动作或详情关键词" @keyup.enter="state.page = 1; load()" />
     <button class="btn btn-sm btn-outline-secondary" @click="state.page = 1; load()"><i class="bi bi-search"></i></button>
     <span class="small muted ms-auto">日志不可修改，按设置留存。</span>
-    <button v-if="isAdmin" class="btn btn-sm btn-outline-danger" @click="prune">清理过期日志</button>
+    <button v-if="canPrune" class="btn btn-sm btn-outline-danger" @click="prune">清理过期日志</button>
   </div>
 
   <div v-if="state.error" class="alert alert-danger py-2 small">{{ state.error }}</div>

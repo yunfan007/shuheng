@@ -24,6 +24,9 @@ const voteForm = reactive({ threshold: 'SimpleMajority', quorumRatio: 0.5, deadl
 
 const canCreate = computed(() => !!session.user)
 const isAdmin = computed(() => session.user?.isAdmin || session.user?.isFounder)
+// 提案人只能发起全员线上表决；机关/职务范围仍由管理员发起。
+const allMemberProposalTypes = new Set(['Amendment', 'Initiative', 'Rejection', 'Recall', 'Sanction'])
+const canOpenVote = (item) => isAdmin.value || (item.mine && allMemberProposalTypes.has(item.type))
 
 const typeLabels = {
   Amendment: '修正案', Initiative: '创制', Rejection: '驳回', Recall: '罢免',
@@ -133,7 +136,7 @@ onMounted(async () => {
           <td><StatusBadge :status="item.status" :label="item.statusLabel || item.status" /></td>
           <td class="small text-secondary">{{ formatDate(item.createdAt, false) }}</td>
           <td class="text-end">
-            <button v-if="(isAdmin || item.mine) && (item.status === 'Draft' || item.status === 'Review')" class="btn btn-sm btn-link" @click="openVoteDialog(item)">付诸表决</button>
+            <button v-if="canOpenVote(item) && (item.status === 'Draft' || item.status === 'Review')" class="btn btn-sm btn-link" @click="openVoteDialog(item)">付诸表决</button>
             <RouterLink v-if="item.voteId" :to="`/votes/${item.voteId}`" class="btn btn-sm btn-link">查看表决</RouterLink>
             <button v-if="isAdmin && !item.voteId && item.status === 'Review'" class="btn btn-sm btn-link" @click="decide(item, true)">通过</button>
             <button v-if="isAdmin && item.status === 'Review'" class="btn btn-sm btn-link text-danger" @click="decide(item, false)">否决</button>

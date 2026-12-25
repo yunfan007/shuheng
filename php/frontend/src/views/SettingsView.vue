@@ -61,7 +61,8 @@ onMounted(load)
   </div>
 
   <div class="alert alert-light border small mt-3">
-    常见键：<span class="mono">vote.default_hours</span>（一般表决时长）、
+    常见键：<span class="mono">registration.enabled</span>（是否开放入会申请，true/false）、
+    <span class="mono">vote.default_hours</span>（一般表决时长）、
     <span class="mono">vote.removal_hours</span>（除名表决时长）、
     <span class="mono">ticket.timeout_days</span>（工单期限）、
     <span class="mono">log.retention_months</span>（日志留存月数）、
