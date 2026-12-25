@@ -66,8 +66,8 @@ final class FundingController extends Controller
         $funding['can_committee_approve'] = $this->canCommitteeApprove($funding, $member);
         $funding['can_bureau_approve'] = $this->canBureauApprove($funding, $member);
         $funding['can_pay'] = $this->canPay($funding, $member);
-        $funding['can_withdraw'] = (int) $funding['applicant_member_id'] === (int) $member['id']
-            && in_array($funding['status'], ['Submitted', 'OrgApproved', 'CommitteeApproved', 'Approved'], true);
+        $funding['can_withdraw'] = ((int) $funding['applicant_member_id'] === (int) $member['id'] || Auth::isFounder((int) $member['id']))
+            && in_array($funding['status'], ['Submitted', 'OrgApproved', 'CommitteeApproved'], true);
         return $this->ok($funding);
     }
 
@@ -169,9 +169,13 @@ final class FundingController extends Controller
     {
         $member = $this->app->requireMember();
         $funding = $this->find('funding_requests', (int) $id, '资金申请不存在。');
-        if ((int) $funding['applicant_member_id'] !== (int) $member['id']) throw new \Shuheng\ForbiddenException('只能撤回本人申请。');
-        if (!in_array($funding['status'], ['Submitted', 'OrgApproved', 'CommitteeApproved', 'Approved'], true)) throw new DomainException('当前状态不能撤回。');
-        $this->transition($funding, ['status' => 'Withdrawn'], '资金申请已撤回', '申请人撤回');
+        if ((int) $funding['applicant_member_id'] !== (int) $member['id'] && !Auth::isFounder((int) $member['id'])) {
+            throw new \Shuheng\ForbiddenException('仅申请人或会长可撤回资金申请。');
+        }
+        if (!in_array($funding['status'], ['Submitted', 'OrgApproved', 'CommitteeApproved'], true)) {
+            throw new DomainException('仅审批中的资金申请可撤回；已核准或已拨付者不得撤回。');
+        }
+        $this->transition($funding, ['status' => 'Withdrawn'], '撤回资金申请', '申请人撤回');
         return $this->ok(['ok' => true]);
     }
 

@@ -77,22 +77,28 @@ final class TicketsController extends Controller
     public function store(): Response
     {
         $member = $this->app->requireMember();
+        $this->assertActive($member);
         $data = $this->app->request->body;
         $title = Support::str($data['title'] ?? '');
         $description = Support::str($data['description'] ?? '');
-        if ($title === '' || $description === '') throw new DomainException('标题与事项说明不可为空。');
+        if ($title === '') throw new DomainException('工单标题不可为空。');
         $orgId = Support::int($data['receiverOrgUnitId'] ?? 0);
         $org = $this->requireOrg($orgId);
         if (!$org['is_active']) throw new DomainException('受理机关已停用。');
-        if (!\Shuheng\OrgRules::acceptsMembership($org) && $org['type'] === 'Assembly') throw new DomainException('全体会员大会非常设，不作为工单受理机关。');
+        // 大会、常委会与审计席非常设办事机关，不受理工单；与 ASP.NET 版一致。
+        if (\Shuheng\OrgRules::isGovernanceBody((string) $org['type'])) {
+            throw new DomainException('大会、常委会与审计席不受理工单；请选择工作局、工委会或秘书处。');
+        }
         $priority = Support::str($data['priority'] ?? 'Normal');
-        if (!in_array($priority, ['Low', 'Normal', 'High', 'Urgent'], true)) $priority = 'Normal';
-        $defaultDays = max(1, min(90, (int) Db::val('SELECT value FROM settings WHERE key = ?', ['ticket.timeout_days'])));
-        if ($defaultDays <= 0) $defaultDays = 7;
-        $days = max(1, min(30, Support::int($data['timeoutDays'] ?? $defaultDays, $defaultDays)));
+        if (!in_array($priority, ['Low', 'Normal', 'High', 'Urgent'], true)) throw new DomainException('工单优先级无效。');
+        $configured = (int) Db::val('SELECT value FROM settings WHERE key = ?', ['ticket.timeout_days']);
+        $fallbackDays = $configured >= 1 && $configured <= 90 ? $configured : 7;
+        $requestedDays = Support::int($data['timeoutDays'] ?? 0, 0);
+        $days = $requestedDays >= 1 && $requestedDays <= 90 ? $requestedDays : $fallbackDays;
         $now = Support::now();
+        $code = Sequence::next('T', (int) date('Y'));
         $id = Db::insert('tickets', [
-            'code' => Sequence::next('T', (int) date('Y')), 'title' => $title, 'description' => $description,
+            'code' => $code, 'title' => $title, 'description' => $description,
             'submitter_id' => $member['id'], 'receiver_org_unit_id' => $orgId, 'status' => 'Submitted',
             'priority' => $priority, 'handler_id' => null, 'resolution' => '',
             'deadline' => Support::afterDays($days), 'updated_at' => $now, 'closed_at' => null, 'created_at' => $now,
@@ -101,9 +107,9 @@ final class TicketsController extends Controller
             'ticket_id' => $id, 'member_id' => $member['id'], 'action' => '提交', 'from_status' => '', 'to_status' => 'Submitted',
             'remark' => $description, 'created_at' => $now,
         ]);
-        $this->app->notifyOrgAdmins($orgId, '新工单：' . $title, $description, 'Ticket', 'ticket', $id);
+        $this->app->notifyOrgAdmins($orgId, '新工单：' . $title, $description ?: $title, 'Ticket', 'ticket', $id);
         $this->app->audit('提交工单', 'ticket', $title);
-        return $this->ok(['id' => $id], 201);
+        return $this->ok(['id' => $id, 'code' => $code], 201);
     }
 
     public function update(string $id): Response
