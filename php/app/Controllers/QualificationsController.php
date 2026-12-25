@@ -9,8 +9,11 @@ use Shuheng\Response;
 use Shuheng\Support;
 
 /**
- * 接单资质。小单直接申请；中单要求入会满两个月且无未了结处分；
+ * 接单资质。小单直接申请；中单要求入会满两个月且无任何已生效处分；
  * 大单要求满三个月且最近两个月无处分，并缴纳押金。审核与押金确认分离，避免审核人同时收款。
+ *
+ * 申请与审核通过两个入口都必须重新核对入会年限与处分记录，
+ * 防止申请后条件变化（如新受处分）仍被批准。
  */
 final class QualificationsController extends Controller
 {
@@ -41,6 +44,7 @@ final class QualificationsController extends Controller
     public function store(): Response
     {
         $member = $this->app->requireMember();
+        $this->assertActive($member);
         $data = $this->app->request->body;
         $level = Support::str($data['level'] ?? 'Small');
         if (!in_array($level, ['Small', 'Medium', 'Large'], true)) throw new DomainException('资质级别无效。');
@@ -54,34 +58,48 @@ final class QualificationsController extends Controller
             'statement' => Support::str($data['statement'] ?? ''), 'reviewer_id' => null, 'review_note' => '',
             'reviewed_at' => '', 'created_at' => Support::now(),
         ]);
+        $this->app->audit('申请接单资质', 'member', "{$level}", (int) $member['id']);
         return $this->ok(['id' => $id], 201);
     }
 
     public function review(string $id): Response
     {
-        $this->app->requireAdmin();
+        $actor = $this->app->requireAdmin();
         $qualification = $this->find('qualifications', (int) $id, '资质申请不存在。');
         if ($qualification['status'] !== 'Pending') throw new DomainException('该申请已审核。');
         $approve = Support::bool($this->app->request->input('approve', false));
         $note = Support::str($this->app->request->input('note', ''));
-        $deposit = $approve && $qualification['level'] === 'Large' ? max(0, Support::float($this->app->request->input('depositAmount', 500), 500)) : 0;
+        $deposit = 0.0;
+        if ($approve) {
+            $applicant = Db::one('SELECT * FROM members WHERE id = ?', [$qualification['member_id']]);
+            if (!$applicant) throw new DomainException('申请人不存在。');
+            // 申请至审核期间可能新增处分或会龄规则被重新核对，批准前必须再次校验。
+            $this->assertEligible($applicant, (string) $qualification['level']);
+            if ($qualification['level'] === 'Large') {
+                $deposit = Support::float($this->app->request->input('depositAmount', 500), 500);
+                if ($deposit <= 0 || $deposit > 10000000) {
+                    throw new DomainException('大单押金应为正数且不超过一千万元。');
+                }
+            }
+        }
         Db::update('qualifications', [
-            'status' => $approve ? 'Approved' : 'Rejected', 'reviewer_id' => $this->app->member['id'],
+            'status' => $approve ? 'Approved' : 'Rejected', 'reviewer_id' => $actor['id'],
             'review_note' => $note, 'reviewed_at' => Support::now(),
             'deposit_amount' => $deposit, 'deposit_status' => $approve && $qualification['level'] === 'Large' ? '未缴' : '',
         ], 'id = ?', [$qualification['id']]);
         $this->app->notify((int) $qualification['member_id'], '接单资质审核结果', $approve ? '已通过' . ($note ? '：' . $note : '') : '已驳回' . ($note ? '：' . $note : ''), 'Qualification', 'qualification', (int) $qualification['id']);
+        $this->app->audit('审核接单资质', 'admin', "{$qualification['member_id']}：{$qualification['level']} " . ($approve ? 'Approved' : 'Rejected'), (int) $actor['id']);
         return $this->ok(['ok' => true]);
     }
 
     public function deposit(string $id): Response
     {
-        $this->app->requireAdmin();
+        $actor = $this->app->requireAdmin();
         $qualification = $this->find('qualifications', (int) $id, '资质申请不存在。');
         if ($qualification['status'] !== 'Approved' || $qualification['level'] !== 'Large') throw new DomainException('只有已通过的大单资质需要押金。');
         if ($qualification['deposit_status'] === '已缴') throw new DomainException('押金已确认。');
         Db::update('qualifications', ['deposit_status' => '已缴'], 'id = ?', [$qualification['id']]);
-        $this->app->audit('确认资质押金', 'qualification', '会员 ' . $qualification['member_id']);
+        $this->app->audit('确认资质押金', 'qualification', '会员 ' . $qualification['member_id'], (int) $actor['id']);
         return $this->ok(['ok' => true]);
     }
 
@@ -92,6 +110,7 @@ final class QualificationsController extends Controller
         if ((int) $qualification['member_id'] !== (int) $member['id']) throw new \Shuheng\ForbiddenException('只能撤回本人的申请。');
         if ($qualification['status'] !== 'Pending') throw new DomainException('只有待审核申请可以撤回。');
         Db::delete('qualifications', 'id = ?', [$qualification['id']]);
+        $this->app->audit('撤回资质申请', 'member', (string) $qualification['level'], (int) $member['id']);
         return $this->ok(['ok' => true]);
     }
 
@@ -102,14 +121,20 @@ final class QualificationsController extends Controller
         $months = $level === 'Large' ? 3 : 2;
         $earliest = (new \DateTimeImmutable($joined, new \DateTimeZone('UTC')))->modify("+{$months} months");
         if ($earliest > new \DateTimeImmutable('now', new \DateTimeZone('UTC'))) {
-            throw new DomainException('入会未满 ' . $months . ' 个月，暂不能申请该级别。');
+            throw new DomainException($level === 'Large' ? '大单资质须入会满三个月。' : '中单资质须入会满两个月。');
         }
-        $since = $level === 'Large'
-            ? (new \DateTimeImmutable('-2 months', new \DateTimeZone('UTC')))->format(Support::DATE_FORMAT)
-            : '';
-        $sql = "SELECT COUNT(*) FROM discipline_cases WHERE subject_member_id = ? AND sanction_type != '' AND status NOT IN ('Dismissed','Closed')";
+        // 已生效处分以 sanction_type 非空且非 None 为准，结案不会抹除处分；
+        // 只有经申诉改判为 None 才视为无处分。时间取作出处分之日，缺省回退立案日。
+        $sql = "SELECT COUNT(*) FROM discipline_cases WHERE subject_member_id = ? AND sanction_type NOT IN ('', 'None')";
         $params = [$member['id']];
-        if ($since !== '') { $sql .= ' AND created_at >= ?'; $params[] = $since; }
-        if ((int) Db::val($sql, $params) > 0) throw new DomainException('存在未了结处分记录，暂不能申请该级别。');
+        if ($level === 'Large') {
+            $sql .= " AND COALESCE(NULLIF(decided_at, ''), created_at) >= ?";
+            $params[] = Support::beforeMonths(2);
+        }
+        if ((int) Db::val($sql, $params) > 0) {
+            throw new DomainException($level === 'Large'
+                ? '最近两个月内有违规记录者不得取得或使用大单资质。'
+                : '有违规记录者不得取得或使用中单资质。');
+        }
     }
 }
