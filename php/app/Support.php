@@ -27,6 +27,19 @@ class RateLimitException extends \RuntimeException
 final class Support
 {
     public const DATE_FORMAT = 'Y-m-d\TH:i:s.v\Z';
+    /** 单文件上传上限：与 ASP.NET 版 FileStorage.MaxBytes 保持一致。 */
+    public const MAX_UPLOAD_BYTES = 52428800;
+    /** 附件扩展名白名单：与 ASP.NET 版 FileStorage.AllowedExtensions 保持一致。 */
+    public const UPLOAD_EXTENSIONS = [
+        'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md',
+        'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'zip', '7z', 'tex',
+        'csv', 'json', 'html', 'htm',
+    ];
+
+    public static function isAllowedUploadExtension(string $fileName): bool
+    {
+        return in_array(strtolower(pathinfo($fileName, PATHINFO_EXTENSION)), self::UPLOAD_EXTENSIONS, true);
+    }
 
     public static function now(): string
     {

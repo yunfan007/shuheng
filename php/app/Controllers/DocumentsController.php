@@ -17,8 +17,6 @@ use Shuheng\Support;
  */
 final class DocumentsController extends Controller
 {
-    private const MAX_SIZE = 52428800;
-
     public function index(): Response
     {
         $member = $this->app->requireMember();
@@ -68,10 +66,9 @@ final class DocumentsController extends Controller
         $data = $this->app->request->body;
         $title = Support::str($data['title'] ?? '');
         if (!$file || ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) throw new DomainException('请选择要上传的文件。');
-        if ((int) $file['size'] > self::MAX_SIZE) throw new DomainException('文件不得超过 50MB。');
+        if ((int) $file['size'] > Support::MAX_UPLOAD_BYTES) throw new DomainException('文件不得超过 50MB。');
         $original = Support::safeFileName((string) $file['name']);
-        $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
-        if (!in_array($ext, ['pdf', 'doc', 'docx', 'png', 'jpg', 'jpeg', 'txt', 'md', 'xlsx', 'pptx'], true)) {
+        if (!Support::isAllowedUploadExtension($original)) {
             throw new DomainException('不支持该文件类型。');
         }
         if ($title === '') $title = $original;

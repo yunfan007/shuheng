@@ -426,8 +426,9 @@ final class MattersController extends Controller
         if (in_array($matter['status'], ['Archived', 'Cancelled', 'Rejected'], true)) throw new DomainException('该事项已结束，不再接收附件。');
         $file = $this->app->request->files['file'] ?? null;
         if (!$file || ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) throw new DomainException('请选择附件。');
-        if ((int) $file['size'] > 20971520) throw new DomainException('附件不得超过 20MB。');
+        if ((int) $file['size'] > Support::MAX_UPLOAD_BYTES) throw new DomainException('附件不得超过 50MB。');
         $name = Support::safeFileName((string) $file['name']);
+        if (!Support::isAllowedUploadExtension($name)) throw new DomainException('不支持该文件类型。');
         $dir = SHUHENG_UPLOAD . '/matters/' . $matter['id'];
         if (!is_dir($dir)) mkdir($dir, 0775, true);
         $stored = 'matters/' . $matter['id'] . '/' . bin2hex(random_bytes(8)) . '_' . $name;
