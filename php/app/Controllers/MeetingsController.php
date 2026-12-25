@@ -117,6 +117,22 @@ final class MeetingsController extends Controller
         return $this->ok(['ok' => true]);
     }
 
+    /**
+     * 离开会议。记录离开时间后，本次离会期间不再允许发言，重新签到可再次入场。
+     */
+    public function leave(string $id): Response
+    {
+        $member = $this->app->requireMember();
+        $meeting = $this->find('meetings', (int) $id, '会议不存在。');
+        $participant = Db::one(
+            'SELECT * FROM meeting_participants WHERE meeting_id = ? AND member_id = ?',
+            [$meeting['id'], $member['id']]
+        );
+        if (!$participant) throw new \Shuheng\NotFoundException('未参加该会议。');
+        Db::update('meeting_participants', ['left_at' => Support::now()], 'id = ?', [$participant['id']]);
+        return $this->ok(['ok' => true]);
+    }
+
     public function start(string $id): Response
     {
         $member = $this->app->requireMember();

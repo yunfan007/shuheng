@@ -54,6 +54,7 @@ return [
     ['GET', '/members/roles', [MembersController::class, 'roles']],
     ['POST', '/members/appointments', [MembersController::class, 'appointment']],
     ['DELETE', '/members/appointments/{id}', [MembersController::class, 'revokeAppointment']],
+    ['GET', '/members/{id}/appointments', [MembersController::class, 'appointments']],
     ['POST', '/members/{id}/reset-password', [MembersController::class, 'resetPassword']],
     ['GET', '/members', [MembersController::class, 'index']],
     ['POST', '/members', [MembersController::class, 'store']],
@@ -61,12 +62,14 @@ return [
     ['PUT', '/members/{id}', [MembersController::class, 'update']],
 
     ['GET', '/org-units/public', [OrgUnitsController::class, 'publicList']],
+    ['GET', '/org-units/{id}', [OrgUnitsController::class, 'show']],
     ['GET', '/org-units', [OrgUnitsController::class, 'index']],
     ['POST', '/org-units', [OrgUnitsController::class, 'store']],
     ['PUT', '/org-units/{id}', [OrgUnitsController::class, 'update']],
     ['DELETE', '/org-units/{id}', [OrgUnitsController::class, 'deactivate']],
 
     ['GET', '/legal/articles/search', [LegalController::class, 'searchArticles']],
+    ['GET', '/legal/documents/{id}/articles', [LegalController::class, 'articles']],
     ['POST', '/legal/documents/{id}/articles', [LegalController::class, 'addArticle']],
     ['DELETE', '/legal/documents/{id}/articles/{articleId}', [LegalController::class, 'deleteArticle']],
     ['POST', '/legal/documents/{id}/publish', [LegalController::class, 'publish']],
@@ -74,6 +77,7 @@ return [
     ['POST', '/legal/documents/{id}/resume', [LegalController::class, 'resume']],
     ['POST', '/legal/documents/{id}/suspend', [LegalController::class, 'suspend']],
     ['GET', '/legal/documents/{id}', [LegalController::class, 'show']],
+    ['PUT', '/legal/documents/{id}', [LegalController::class, 'update']],
     ['GET', '/legal/documents', [LegalController::class, 'index']],
     ['POST', '/legal/documents', [LegalController::class, 'store']],
 
@@ -90,6 +94,7 @@ return [
     ['POST', '/votes', [VotesController::class, 'store']],
 
     ['POST', '/proposals/{id}/open-vote', [ProposalsController::class, 'openVote']],
+    ['POST', '/proposals/{id}/decide', [ProposalsController::class, 'decide']],
     ['POST', '/proposals/{id}/adopt', [ProposalsController::class, 'adopt']],
     ['POST', '/proposals/{id}/reject', [ProposalsController::class, 'reject']],
     ['POST', '/proposals/{id}/withdraw', [ProposalsController::class, 'withdraw']],
@@ -125,7 +130,9 @@ return [
 
     ['GET', '/matters/types', [MattersController::class, 'types']],
     ['POST', '/matters/types', [MattersController::class, 'storeType']],
+    ['GET', '/matters/types/{id}', [MattersController::class, 'typeDetail']],
     ['PUT', '/matters/types/{id}', [MattersController::class, 'updateType']],
+    ['DELETE', '/matters/types/{id}', [MattersController::class, 'deleteType']],
     ['POST', '/matters/types/{id}/clone', [MattersController::class, 'cloneType']],
     ['GET', '/matters/export', [MattersController::class, 'export']],
     ['POST', '/matters/{id}/attachments', [MattersController::class, 'attachment']],
@@ -141,6 +148,7 @@ return [
     ['POST', '/matters', [MattersController::class, 'store']],
 
     ['POST', '/meetings/{id}/join', [MeetingsController::class, 'join']],
+    ['POST', '/meetings/{id}/leave', [MeetingsController::class, 'leave']],
     ['POST', '/meetings/{id}/start', [MeetingsController::class, 'start']],
     ['POST', '/meetings/{id}/end', [MeetingsController::class, 'end']],
     ['POST', '/meetings/{id}/cancel', [MeetingsController::class, 'cancel']],
@@ -161,6 +169,7 @@ return [
     ['POST', '/keys/private', [KeysController::class, 'privateKey']],
     ['POST', '/keys/public', [KeysController::class, 'publicKey']],
     ['POST', '/keys/sign', [KeysController::class, 'sign']],
+    ['GET', '/keys/org/{id}', [KeysController::class, 'orgKeys']],
     ['POST', '/keys/org/{id}', [KeysController::class, 'orgKey']],
     ['DELETE', '/keys/{id}', [KeysController::class, 'destroy']],
 
@@ -175,12 +184,14 @@ return [
     ['POST', '/certifications', [CertificationsController::class, 'store']],
 
     ['GET', '/exams/registrations/mine', [ExamsController::class, 'myRegistrations']],
+    ['GET', '/exams/registrations/{id}', [ExamsController::class, 'registration']],
     ['GET', '/exams/attempts/mine', [ExamsController::class, 'myAttempts']],
     ['GET', '/exams/attempts', [ExamsController::class, 'attempts']],
     ['GET', '/exams/attempts/{id}', [ExamsController::class, 'attempt']],
     ['PUT', '/exams/attempts/{id}/answers', [ExamsController::class, 'saveAnswers']],
     ['POST', '/exams/attempts/{id}/submit', [ExamsController::class, 'submit']],
     ['POST', '/exams/attempts/{id}/grade', [ExamsController::class, 'grade']],
+    ['GET', '/exams/papers/{id}', [ExamsController::class, 'paper']],
     ['POST', '/exams/papers/{id}/questions', [ExamsController::class, 'question']],
     ['POST', '/exams/papers/{id}/approve', [ExamsController::class, 'approvePaper']],
     ['GET', '/exams/papers', [ExamsController::class, 'papers']],
@@ -194,6 +205,7 @@ return [
     ['POST', '/exams/registrations/{id}/attempt', [ExamsController::class, 'startAttempt']],
 
     ['GET', '/book-numbers/codes', [BookNumbersController::class, 'codes']],
+    ['GET', '/book-numbers/{id}', [BookNumbersController::class, 'show']],
     ['POST', '/book-numbers/{id}/print', [BookNumbersController::class, 'printNumber']],
     ['POST', '/book-numbers/{id}/void', [BookNumbersController::class, 'void']],
     ['GET', '/book-numbers', [BookNumbersController::class, 'index']],

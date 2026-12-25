@@ -82,6 +82,22 @@ final class KeysController extends Controller
         return $this->ok(['fingerprint' => $info['fingerprint']]);
     }
 
+    /**
+     * 读取机关已登记的公钥元数据。
+     * 只返回编号、指纹、Key ID 与算法，不暴露私钥或任何加密材料。
+     */
+    public function orgKeys(string $id): Response
+    {
+        $this->app->requireMember();
+        $org = $this->requireOrg((int) $id);
+        $keys = Db::all(
+            "SELECT id, fingerprint, key_id, algorithm FROM gpg_keys
+             WHERE owner_type = 'OrgUnit' AND owner_id = ? AND key_type = 'Public' ORDER BY id DESC",
+            [$org['id']]
+        );
+        return $this->ok($keys);
+    }
+
     public function destroy(string $id): Response
     {
         $member = $this->app->requireMember();

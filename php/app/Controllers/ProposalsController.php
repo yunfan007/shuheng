@@ -109,9 +109,17 @@ final class ProposalsController extends Controller
         $orgId = !empty($data['orgUnitId']) ? (int) $data['orgUnitId'] : null;
         if (!in_array($scope, ['AllMembers', 'OrgUnit', 'OrgUnitTree', 'RoleCode'], true)) throw new DomainException('投票范围无效。');
         if (!in_array($threshold, ['SimpleMajority', 'TwoThirds', 'Unanimous'], true)) throw new DomainException('表决门槛无效。');
+        // 提案人可把自己的提案交付全员线上表决；机关/职务范围票箱仍由管理员发起，防止借提案控制特定机关。
+        if (!Auth::isAdmin((int) $member['id']) && $scope !== 'AllMembers') {
+            throw new \Shuheng\ForbiddenException('提案人只能发起全体会员线上表决；机关或职务范围表决须由管理员办理。');
+        }
         $allMemberTypes = ['Amendment', 'Initiative', 'Rejection', 'Recall', 'Sanction'];
         if (in_array($proposal['type'], $allMemberTypes, true) || !empty($proposal['requires_assent'])) {
             if ($scope !== 'AllMembers' || $orgId !== null) throw new DomainException('该类提案必须提交全体会员大会全员表决。');
+        }
+        $roleCode = $scope === 'RoleCode' ? Support::str($data['roleCode'] ?? '') : '';
+        if ($scope === 'RoleCode' && ($roleCode === '' || !Db::exists('roles', 'code = ?', [$roleCode]))) {
+            throw new DomainException('请选择有效的投票职务范围。');
         }
         $quorum = Support::float($data['quorumRatio'] ?? 0.5, 0.5);
         if ($quorum < 0 || $quorum > 1) throw new DomainException('法定人数比例应在 0 至 1 之间。');
@@ -122,14 +130,14 @@ final class ProposalsController extends Controller
                 throw new DomainException('请选择有效的常设业务机关；大会、常委会与审计席请使用全员投票。');
             }
         }
-        $eligible = count(Auth::eligibleIds(['scope' => $scope, 'org_unit_id' => $orgId, 'role_code' => '']));
+        $eligible = count(Auth::eligibleIds(['scope' => $scope, 'org_unit_id' => $orgId, 'role_code' => $roleCode]));
         Db::begin();
         try {
             $voteId = Db::insert('votes', [
                 'title' => '提案表决：' . $proposal['title'], 'description' => mb_substr($proposal['body'], 0, 500),
                 'type' => !empty($proposal['requires_assent']) ? 'Assent' : ($proposal['type'] === 'Recall' ? 'Recall' : 'Proposal'),
                 'status' => 'Active', 'is_anonymous' => 0, 'threshold' => $threshold,
-                'scope' => $scope, 'org_unit_id' => $orgId, 'role_code' => '', 'quorum_ratio' => $quorum,
+                'scope' => $scope, 'org_unit_id' => $orgId, 'role_code' => $roleCode, 'quorum_ratio' => $quorum,
                 'initiated_by_member_id' => $this->app->member['id'], 'deadline' => $deadline, 'closed_at' => null,
                 'related_type' => 'proposal', 'related_id' => (int) $proposal['id'],
                 'total_eligible' => $eligible, 'result_summary' => '', 'created_at' => Support::now(),
@@ -145,6 +153,38 @@ final class ProposalsController extends Controller
         }
         $this->app->audit('提案付诸表决', 'proposal', $proposal['title']);
         return $this->ok(['voteId' => $voteId]);
+    }
+
+    /**
+     * 统一决定入口（与 ASP.NET 版的 POST /proposals/{id}/decide 对齐）。
+     * 由 adopt 参数决定通过或否决；拒绝绕过进行中的表决与须经全员表决的提案。
+     */
+    public function decide(string $id): Response
+    {
+        $this->app->requireAdmin();
+        $proposal = $this->find('proposals', (int) $id, '提案不存在。');
+        if (in_array($proposal['status'], ['Adopted', 'Rejected', 'Withdrawn'], true)) {
+            throw new DomainException('该提案已有结论。');
+        }
+        if ($proposal['status'] === 'Voting') {
+            throw new DomainException('提案正在表决，须待表决结束，不能直接作出结论。');
+        }
+        if ($proposal['vote_id']) {
+            throw new DomainException('该提案已付诸表决，请等待开票结果自动生效。');
+        }
+        if (!empty($proposal['requires_assent']) || in_array($proposal['type'], ['Amendment', 'Initiative', 'Rejection', 'Recall', 'Sanction'], true)) {
+            throw new DomainException('该类提案须经全体会员大会表决，不能由管理员直接作出结论。');
+        }
+        $adopt = $this->app->request->bool('adopt', false);
+        $note = Support::str($this->app->request->input('note'));
+        if ($adopt) $this->applyProposal($proposal);
+        Db::update('proposals', [
+            'status' => $adopt ? 'Adopted' : 'Rejected',
+            'decision_note' => $note,
+            'decided_at' => Support::now(),
+        ], 'id = ?', [$proposal['id']]);
+        $this->app->audit($adopt ? '通过提案' : '否决提案', 'proposal', $proposal['title']);
+        return $this->ok(['ok' => true]);
     }
 
     public function adopt(string $id): Response

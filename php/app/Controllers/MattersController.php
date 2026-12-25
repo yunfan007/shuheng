@@ -23,8 +23,21 @@ final class MattersController extends Controller
     {
         $this->app->requireMember();
         $includeInactive = $this->app->request->bool('includeInactive', false);
-        $sql = 'SELECT * FROM matter_types' . ($includeInactive ? '' : ' WHERE is_active = 1') . ' ORDER BY category, sort_order, id';
+        // 与 ASP.NET 版对齐：返回每个类型已办理的事项数量，供管理表格“已办”列展示。
+        $sql = 'SELECT mt.*, (SELECT COUNT(*) FROM matters m WHERE m.matter_type_id = mt.id) AS matter_count FROM matter_types mt'
+            . ($includeInactive ? '' : ' WHERE mt.is_active = 1')
+            . ' ORDER BY mt.category, mt.sort_order, mt.id';
         return $this->ok(Db::all($sql));
+    }
+
+    /**
+     * 读取单个事项类型配置。
+     * 会员可读，供发起事项时按需加载表单定义；不存在时返回 404。
+     */
+    public function typeDetail(string $id): Response
+    {
+        $this->app->requireMember();
+        return $this->ok($this->find('matter_types', (int) $id, '事项类型不存在。'));
     }
 
     public function storeType(): Response
@@ -68,6 +81,23 @@ final class MattersController extends Controller
         ], 'id = ?', [$type['id']]);
         $this->app->audit('修改事项类型', 'matter', "{$code} {$name}");
         return $this->ok(['ok' => true]);
+    }
+
+    /**
+     * 停用事项类型（逻辑删除）。
+     * 已发起的历史事项保留原类型快照，只是不再允许新事项选用该类型。
+     */
+    public function deleteType(string $id): Response
+    {
+        $this->app->requireAdmin();
+        $type = $this->find('matter_types', (int) $id, '事项类型不存在。');
+        if ((int) $type['is_active'] === 0) {
+            // 重复停用按幂等处理，但仍返回当前状态，避免管理页误报失败。
+            return $this->ok(['id' => (int) $type['id'], 'isActive' => false]);
+        }
+        Db::update('matter_types', ['is_active' => 0], 'id = ?', [$type['id']]);
+        $this->app->audit('停用事项类型', 'matter', "{$type['code']} {$type['name']}");
+        return $this->ok(['id' => (int) $type['id'], 'isActive' => false]);
     }
 
     public function cloneType(string $id): Response

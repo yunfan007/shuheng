@@ -87,6 +87,34 @@ final class MembersController extends Controller
         return $this->ok($member);
     }
 
+    /**
+     * 读取指定会员的任职记录（含已撤销的历史记录）。
+     * 仅返回职务与机关名称等公开任职信息；选举/继承/法定席位另标记 electionSeat。
+     */
+    public function appointments(string $id): Response
+    {
+        $this->app->requireMember();
+        $member = $this->find('members', (int) $id, '会员不存在。');
+        $rows = Db::all(
+            "SELECT a.id, r.name AS role, r.code AS role_code, o.name AS org_unit, a.org_unit_id,
+                    a.start_at, a.end_at, a.term_no, a.revoked_at, o.selection_mode, o.seat_role_codes
+             FROM appointments a
+             JOIN roles r ON r.id = a.role_id
+             LEFT JOIN org_units o ON o.id = a.org_unit_id
+             WHERE a.member_id = ? ORDER BY a.id DESC",
+            [$member['id']]
+        );
+        $fixedSeats = ['STANDING_COMMITTEE_MEMBER', 'AUDITOR', 'FOUNDER', 'VICE_FOUNDER'];
+        foreach ($rows as &$row) {
+            $codes = array_map('trim', explode(',', (string) ($row['seat_role_codes'] ?? '')));
+            $row['election_seat'] = in_array($row['selection_mode'] ?? '', ['Elected', 'Succession'], true)
+                || in_array($row['role_code'] ?? '', $fixedSeats, true)
+                || in_array($row['role_code'] ?? '', $codes, true);
+            unset($row['selection_mode'], $row['seat_role_codes']);
+        }
+        return $this->ok($rows);
+    }
+
     public function roles(): Response
     {
         $this->app->requireAdmin();

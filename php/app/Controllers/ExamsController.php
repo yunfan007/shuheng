@@ -76,6 +76,41 @@ final class ExamsController extends Controller
         return $this->ok($rows);
     }
 
+    /**
+     * 读取试卷详情与题目。普通会员只能查看已审定试卷，且不返回标准答案与解析；
+     * 管理员可查看草稿试卷及完整答案，用于命题与审卷。
+     */
+    public function paper(string $id): Response
+    {
+        $member = $this->app->requireMember();
+        $isAdmin = Auth::isAdmin((int) $member['id']);
+        $paper = Db::one(
+            'SELECT p.*, c.name AS certification FROM exam_papers p
+             LEFT JOIN certifications c ON c.id = p.certification_id WHERE p.id = ?',
+            [(int) $id]
+        );
+        if (!$paper) throw new \Shuheng\NotFoundException('试卷不存在。');
+        if (!$isAdmin && $paper['status'] !== 'Approved') {
+            throw new \Shuheng\ForbiddenException('该试卷尚未公布。');
+        }
+        $questions = Db::all(
+            'SELECT id, section, number, stem, options_json, score, cloze_group, answer, explanation
+             FROM exam_questions WHERE paper_id = ? ORDER BY section, number',
+            [$paper['id']]
+        );
+        foreach ($questions as &$question) {
+            $question['options'] = Support::decodeJson($question['options_json'] ?? '[]', []);
+            if (!$isAdmin) {
+                // 考生视角必须剔除标准答案与解析，防止从试卷详情接口直接读取答案。
+                $question['answer'] = null;
+                $question['explanation'] = null;
+            }
+        }
+        unset($question);
+        $paper['questions'] = $questions;
+        return $this->ok($paper);
+    }
+
     public function storePaper(): Response
     {
         $this->app->requireAdmin();
@@ -219,6 +254,38 @@ final class ExamsController extends Controller
             [$session['id']]
         );
         return $this->ok($rows);
+    }
+
+    /**
+     * 读取单条报名记录（准考证详情）。
+     * 仅报名者本人或管理员可读，附带考场、试卷与准考证规则，不泄露其他考生信息。
+     */
+    public function registration(string $id): Response
+    {
+        $member = $this->app->requireMember();
+        $reg = Db::one(
+            'SELECT r.*, m.display_name AS holder, m.handle, s.title AS session,
+                    s.starts_at AS held_at, s.ends_at, s.venue, p.title AS paper,
+                    p.duration_minutes AS duration, p.pass_score, p.total_score
+             FROM exam_registrations r
+             JOIN exam_sessions s ON s.id = r.session_id
+             JOIN exam_papers p ON p.id = s.paper_id
+             JOIN members m ON m.id = r.member_id
+             WHERE r.id = ?',
+            [(int) $id]
+        );
+        if (!$reg) throw new \Shuheng\NotFoundException('报名记录不存在。');
+        if ((int) $reg['member_id'] !== (int) $member['id'] && !Auth::isAdmin((int) $member['id'])) {
+            throw new \Shuheng\ForbiddenException('无权查看他人报名。');
+        }
+        $reg['rules'] = [
+            '一、凭本准考证及有效身份证明入场，二者缺一不得应考。',
+            '二、闭卷考试，不得携带书籍、笔记、电子设备。',
+            '三、开考十五分钟后不得入场；开考三十分钟后方可交卷。',
+            '四、卷面总分与及格线以卷首所载为准。',
+            '五、违纪者本次成绩无效，并依纲要处罚条款处理。',
+        ];
+        return $this->ok($reg);
     }
 
     public function admit(string $id): Response

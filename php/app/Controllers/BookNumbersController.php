@@ -49,6 +49,33 @@ final class BookNumbersController extends Controller
         return $this->paged($rows, $total, $page, $size);
     }
 
+    /**
+     * 读取单个书籍号详情。会员可读，返回申请机关、申请人及按规则重组的号码构成。
+     */
+    public function show(string $id): Response
+    {
+        $this->app->requireMember();
+        $item = Db::one(
+            "SELECT b.*, m.display_name AS applicant, o.name AS org_unit
+             FROM book_numbers b
+             LEFT JOIN members m ON m.id = b.applicant_member_id
+             LEFT JOIN org_units o ON o.id = b.applicant_org_unit_id
+             WHERE b.id = ?",
+            [(int) $id]
+        );
+        if (!$item) throw new \Shuheng\NotFoundException('书籍号不存在。');
+        $item['overdue'] = $item['status'] === 'Allocated' && $item['deadline'] !== '' && $item['deadline'] < Support::now();
+        $item['status_label'] = Labels::of($item['status']);
+        $item['composition'] = sprintf(
+            '%d｜%02d－%02d%03d',
+            (int) $item['language_code'],
+            (int) $item['content_code'],
+            ((int) $item['year']) % 100,
+            (int) $item['serial']
+        );
+        return $this->ok($item);
+    }
+
     public function store(): Response
     {
         $member = $this->app->requireMember();

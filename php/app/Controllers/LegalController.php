@@ -68,6 +68,49 @@ final class LegalController extends Controller
         return $this->ok($doc);
     }
 
+    /**
+     * 读取指定制度文书的条文列表，支持按章、关键词或条号筛选并分页。
+     * 未公布文书仅管理员可读，避免草稿内容经由条文接口绕过 show() 的可见性检查。
+     */
+    public function articles(string $id): Response
+    {
+        $this->app->requireMember();
+        $doc = $this->find('legal_documents', (int) $id, '制度文书不存在。');
+        $isAdmin = $this->app->member && \Shuheng\Auth::isAdmin((int) $this->app->member['id']);
+        if (!$isAdmin && !in_array($doc['status'], ['Published', 'Suspended'], true)) {
+            throw new \Shuheng\ForbiddenException('该制度尚未公布。');
+        }
+
+        [$page, $size, $offset] = Support::page(
+            $this->app->request->int('page', 1),
+            $this->app->request->int('pageSize', 50)
+        );
+        $where = ['document_id = ?'];
+        $params = [$doc['id']];
+        $chapter = Support::str($this->app->request->query('chapter'));
+        if ($chapter !== '') { $where[] = 'chapter = ?'; $params[] = $chapter; }
+        $q = Support::str($this->app->request->query('q'));
+        if ($q !== '') {
+            // 兼容“第123条”与纯数字“123”按条号检索，其余按标题或正文关键词匹配。
+            $digits = preg_replace('/[^0-9]/', '', $q) ?? '';
+            if ($digits !== '' && (str_starts_with($q, '第') || ctype_digit($q))) {
+                $where[] = 'article_number = ?';
+                $params[] = (int) $digits;
+            } else {
+                $where[] = '(heading LIKE ? OR text LIKE ?)';
+                array_push($params, "%{$q}%", "%{$q}%");
+            }
+        }
+        $sqlWhere = implode(' AND ', $where);
+        $total = Db::count('legal_articles', $sqlWhere, $params);
+        $rows = Db::all(
+            "SELECT id, chapter, article_number, heading, text FROM legal_articles
+             WHERE {$sqlWhere} ORDER BY order_index LIMIT {$size} OFFSET {$offset}",
+            $params
+        );
+        return $this->paged($rows, $total, $page, $size);
+    }
+
     public function store(): Response
     {
         $this->app->requireAdmin();
@@ -91,6 +134,62 @@ final class LegalController extends Controller
         ]);
         $this->app->audit('起草制度', 'legal', "{$title}（{$docNumber}）");
         return $this->ok(['id' => $id], 201);
+    }
+
+    /**
+     * 修改草拟中的制度文书。已公布文书正文冻结，只能通过暂停、恢复或废止另拟修正；
+     * 文号变更时校验唯一性，发布机关变更时校验其存在且处于启用状态。
+     */
+    public function update(string $id): Response
+    {
+        $this->app->requireAdmin();
+        $doc = $this->find('legal_documents', (int) $id, '制度文书不存在。');
+        if ($doc['status'] === 'Repealed') throw new DomainException('已废止之文书不得修改；如需修正，应另拟修正案。');
+        if ($doc['status'] !== 'Draft') throw new DomainException('已公布之文书不得直接改写；如需修正，应废止后另拟修正案。');
+
+        $data = $this->app->request->body;
+        $title = Support::str($data['title'] ?? $doc['title']);
+        if ($title === '') throw new DomainException('标题不可为空。');
+        $kind = Support::str($data['kind'] ?? $doc['kind']);
+        $rank = Support::str($data['rank'] ?? $doc['rank']);
+        if (!in_array($kind, self::KINDS, true)) throw new DomainException('文书种类无效。');
+        if (!in_array($rank, self::RANKS, true)) throw new DomainException('效力层级无效。');
+
+        $docNumber = array_key_exists('docNumber', $data)
+            ? Support::str($data['docNumber'])
+            : (string) $doc['doc_number'];
+        if (mb_strlen($docNumber) > 100) throw new DomainException('文书编号不应超过一百字符。');
+        if ($docNumber !== '' && Db::exists('legal_documents', 'doc_number = ? AND id != ?', [$docNumber, $doc['id']])) {
+            throw new DomainException('该文书编号已被占用。');
+        }
+
+        // 发布机关：显式传入非空值时更新，未传入或 null 沿用原值；变更时必须是启用中的机关。
+        $orgId = $doc['issuing_org_unit_id'] !== null ? (int) $doc['issuing_org_unit_id'] : null;
+        if (array_key_exists('issuingOrgUnitId', $data) && $data['issuingOrgUnitId'] !== null && $data['issuingOrgUnitId'] !== '') {
+            $candidate = (int) $data['issuingOrgUnitId'];
+            if (!Db::exists('org_units', 'id = ? AND is_active = 1', [$candidate])) {
+                throw new DomainException('发布机关不存在或已停用。');
+            }
+            $orgId = $candidate;
+        }
+
+        $effectiveAt = $doc['effective_at'];
+        if (array_key_exists('effectiveAt', $data) && $data['effectiveAt'] !== null && $data['effectiveAt'] !== '') {
+            $parsed = $this->dateTime($data['effectiveAt']);
+            if ($parsed === null) throw new DomainException('生效时间格式无效。');
+            $effectiveAt = $parsed;
+        }
+
+        Db::update('legal_documents', [
+            'title' => $title, 'kind' => $kind, 'rank' => $rank, 'doc_number' => $docNumber,
+            'issuing_org_unit_id' => $orgId,
+            'basis' => Support::str($data['basis'] ?? $doc['basis']),
+            'summary' => Support::str($data['summary'] ?? $doc['summary']),
+            'body' => Support::str($data['body'] ?? $doc['body']),
+            'effective_at' => $effectiveAt,
+        ], 'id = ?', [$doc['id']]);
+        $this->app->audit('修改文书', 'legal', $title);
+        return $this->ok(['ok' => true]);
     }
 
     public function addArticle(string $id): Response

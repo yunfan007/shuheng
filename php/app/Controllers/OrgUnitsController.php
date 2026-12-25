@@ -48,6 +48,52 @@ final class OrgUnitsController extends Controller
         return $this->ok($rows);
     }
 
+    /**
+     * 读取机关详情：基本信息、上级路径、在册成员与当前有效席位。
+     * 与 ASP.NET 版的 Detail 接口保持一致，供组织架构页按需展开。
+     */
+    public function show(string $id): Response
+    {
+        $this->app->requireMember();
+        $unit = $this->find('org_units', (int) $id, '机关不存在。');
+
+        // 自下而上回溯上级链，再反转为“根 → 直接上级”的正序路径；带环路保护，避免脏数据死循环。
+        $path = [];
+        $seen = [];
+        $parentId = $unit['parent_id'] ? (int) $unit['parent_id'] : 0;
+        while ($parentId > 0 && !isset($seen[$parentId])) {
+            $seen[$parentId] = true;
+            $ancestor = Db::one('SELECT id, name, type, parent_id FROM org_units WHERE id = ?', [$parentId]);
+            if (!$ancestor) break;
+            $path[] = ['id' => (int) $ancestor['id'], 'name' => $ancestor['name'], 'type' => $ancestor['type']];
+            $parentId = $ancestor['parent_id'] ? (int) $ancestor['parent_id'] : 0;
+        }
+        $path = array_reverse($path);
+
+        $members = Db::all(
+            "SELECT id, handle, display_name, status FROM members
+             WHERE org_unit_id = ? AND status != 'Deleted' ORDER BY id",
+            [$unit['id']]
+        );
+        $now = Support::now();
+        $seats = Db::all(
+            "SELECT a.id, a.member_id, m.display_name AS member, r.name AS role, r.code AS role_code,
+                    a.start_at, a.end_at, a.term_no
+             FROM appointments a
+             JOIN roles r ON r.id = a.role_id
+             LEFT JOIN members m ON m.id = a.member_id
+             WHERE a.org_unit_id = ? AND a.revoked_at IS NULL
+               AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?)
+             ORDER BY a.id",
+            [$unit['id'], $now]
+        );
+
+        $unit['path'] = $path;
+        $unit['members'] = $members;
+        $unit['seats'] = $seats;
+        return $this->ok($unit);
+    }
+
     public function store(): Response
     {
         $member = $this->app->requireAdmin();
