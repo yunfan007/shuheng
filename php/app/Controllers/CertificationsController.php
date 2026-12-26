@@ -39,13 +39,17 @@ final class CertificationsController extends Controller
         $levels = $data['levels'] ?? [];
         if (!is_array($levels) || !$levels) throw new DomainException('至少设置一个等级。');
         $seen = [];
+        $seenNames = [];
         foreach ($levels as &$level) {
             $level['name'] = Support::str($level['name'] ?? '');
             $level['rank'] = Support::int($level['rank'] ?? 0);
             $level['prerequisiteLevel'] = Support::str($level['prerequisiteLevel'] ?? '');
             if ($level['name'] === '' || $level['rank'] <= 0) throw new DomainException('每个等级都需要名称和正序号。');
             if (isset($seen[$level['rank']])) throw new DomainException('等级序号不能重复。');
+            // 前置关系按级别名称建立，重名会导致前置校验与阶梯关系出现歧义，必须拒绝。
+            if (isset($seenNames[$level['name']])) throw new DomainException('等级名称不能重复。');
             $seen[$level['rank']] = $level['name'];
+            $seenNames[$level['name']] = true;
             $level['validMonths'] = max(1, Support::int($level['validMonths'] ?? 36, 36));
             $level['passScore'] = Support::int($level['passScore'] ?? 96, 96);
             if ($level['passScore'] <= 0 || $level['passScore'] > 100) throw new DomainException('及格分必须在 1 至 100 之间。');
@@ -155,6 +159,7 @@ final class CertificationsController extends Controller
             'expires_at' => (new \DateTimeImmutable($base, new \DateTimeZone('UTC')))->modify('+' . (int) $level['valid_months'] . ' months')->format(Support::DATE_FORMAT),
             'status' => 'Valid', 'status_reason' => '',
         ], 'id = ?', [$holder['id']]);
+        $this->app->notify((int) $holder['member_id'], '证书已换发', '证书编号 ' . $holder['certificate_no'] . ' 已完成换发。', 'Certification', 'certification_holder', (int) $holder['id']);
         $this->app->audit('换发证书', 'certification', $holder['certificate_no']);
         return $this->ok(['ok' => true]);
     }
@@ -167,6 +172,7 @@ final class CertificationsController extends Controller
         $reason = Support::str($this->app->request->input('reason'));
         if ($reason === '') throw new DomainException('请填写暂停理由。');
         Db::update('certification_holders', ['status' => 'Suspended', 'status_reason' => $reason], 'id = ?', [$holder['id']]);
+        $this->app->notify((int) $holder['member_id'], '证书已暂停', '证书编号 ' . $holder['certificate_no'] . ' 已暂停：' . $reason, 'Certification', 'certification_holder', (int) $holder['id']);
         $this->app->audit('暂停证书', 'certification', $holder['certificate_no'] . ' ' . $reason);
         return $this->ok(['ok' => true]);
     }
@@ -178,6 +184,7 @@ final class CertificationsController extends Controller
         if ($holder['status'] !== 'Suspended') throw new DomainException('只有暂停证书可以恢复。');
         if ($holder['expires_at'] < Support::now()) throw new DomainException('证书已过期，请先换发。');
         Db::update('certification_holders', ['status' => 'Valid', 'status_reason' => ''], 'id = ?', [$holder['id']]);
+        $this->app->notify((int) $holder['member_id'], '证书已恢复', '证书编号 ' . $holder['certificate_no'] . ' 已恢复有效。', 'Certification', 'certification_holder', (int) $holder['id']);
         $this->app->audit('恢复证书', 'certification', $holder['certificate_no']);
         return $this->ok(['ok' => true]);
     }
@@ -190,6 +197,7 @@ final class CertificationsController extends Controller
         $reason = Support::str($this->app->request->input('reason'));
         if ($reason === '') throw new DomainException('请填写撤销理由。');
         Db::update('certification_holders', ['status' => 'Revoked', 'status_reason' => $reason, 'revoked_at' => Support::now()], 'id = ?', [$holder['id']]);
+        $this->app->notify((int) $holder['member_id'], '证书已撤销', '证书编号 ' . $holder['certificate_no'] . ' 已撤销：' . $reason, 'Certification', 'certification_holder', (int) $holder['id']);
         $this->app->audit('撤销证书', 'certification', $holder['certificate_no'] . ' ' . $reason);
         return $this->ok(['ok' => true]);
     }
