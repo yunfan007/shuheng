@@ -12,7 +12,7 @@
 [![Vue](https://img.shields.io/badge/Vue-3.5-42B883?logo=vue.js&logoColor=white)](https://vuejs.org/)
 [![Bootstrap](https://img.shields.io/badge/Bootstrap-5.3-7952B3?logo=bootstrap&logoColor=white)](https://getbootstrap.com/)
 [![License](https://img.shields.io/badge/License-DOCA-C9A227)](LICENSE.md)
-[![Release](https://img.shields.io/badge/Release-1.0.0-1F4E79)](https://github.com/yunfan007/shuheng/releases/latest)
+[![Release](https://img.shields.io/badge/Release-1.1.0-1F4E79)](https://github.com/yunfan007/shuheng/releases/latest)
 
 [快速开始](#快速开始) · [系统能做什么](#系统能做什么) · [功能全景](#功能全景) · [技术架构](#技术架构) · [文档与手册](#文档与手册) · [参与共建](#参与共建)
 

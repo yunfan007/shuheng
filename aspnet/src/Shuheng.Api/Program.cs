@@ -188,7 +188,7 @@ app.MapGet("/api/health", () => Results.Ok(new
 {
     status = "ok",
     product = "枢衡",
-    version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.0.0",
+    version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.1.0",
     time = DateTimeOffset.UtcNow
 }));
 

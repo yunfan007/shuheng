@@ -173,10 +173,10 @@ function Get-ProjectVersion {
             }
         }
         catch {
-            Write-Note "读取版本号失败，使用默认版本 1.0.0。"
+            Write-Note "读取版本号失败，使用默认版本 1.1.0。"
         }
     }
-    return '1.0.0'
+    return '1.1.0'
 }
 
 function Resolve-OutputDirectory {

@@ -11,7 +11,7 @@
 [![Vue](https://img.shields.io/badge/Vue-3.5-42B883?logo=vue.js&logoColor=white)](https://vuejs.org/)
 [![Bootstrap](https://img.shields.io/badge/Bootstrap-5.3-7952B3?logo=bootstrap&logoColor=white)](https://getbootstrap.com/)
 [![License](https://img.shields.io/badge/License-DOCA-C9A227)](LICENSE.md)
-[![Release](https://img.shields.io/badge/Release-1.0.0-1F4E79)](https://github.com/yunfan007/shuheng/releases/latest)
+[![Release](https://img.shields.io/badge/Release-1.1.0-1F4E79)](https://github.com/yunfan007/shuheng/releases/latest)
 
 [系统能做什么](#系统能做什么) · [两套实现](#一个平台两套实现) · [快速开始](#快速开始) · [目录结构](#目录结构) · [文档](#文档与手册) · [参与共建](#参与共建)
 
@@ -155,7 +155,7 @@
 
 ### ASP.NET 版
 
-从 [Releases](https://github.com/yunfan007/shuheng/releases/latest) 下载 `Shuheng-1.0.0-win-x64.zip`，解压后：
+从 [Releases](https://github.com/yunfan007/shuheng/releases/latest) 下载 `Shuheng-1.1.0-win-x64.zip`，解压后：
 
 ```powershell
 $env:SHUHENG_MASTER_KEY = "请替换为至少 32 字节的随机串"
