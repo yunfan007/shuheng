@@ -19,7 +19,7 @@ final class SettingsController extends Controller
         'vote.removal_hours' => [1, 720],
         'ticket.timeout_days' => [1, 90],
         'log.retention_months' => [1, 120],
-        'book.sla_workdays' => [1, 60],
+        'book.sla_workdays' => [1, 3650],
         'exam.retake_gap_days' => [1, 365],
         'registration.enabled' => ['true', 'false'],
     ];
@@ -29,14 +29,19 @@ final class SettingsController extends Controller
     public function index(): Response
     {
         $this->app->requireAdmin();
-        return $this->ok(Db::all('SELECT * FROM settings ORDER BY key'));
+        // 流水号计数器（seq:）属于系统内部状态，不在设置页展示，也不允许通过设置接口改动。
+        return $this->ok(Db::all("SELECT * FROM settings WHERE key NOT LIKE 'seq:%' ORDER BY key"));
     }
 
     public function update(string $key): Response
     {
         $this->app->requireAdmin();
         $key = urldecode($key);
+        if (str_starts_with($key, 'seq:')) throw new DomainException('流水号由系统维护，不得手工改动。');
         if (in_array($key, self::READONLY, true)) throw new DomainException('该设置为安装标记，不可修改。');
+        if ($key === '' || strlen($key) > 64 || !preg_match('/^[a-z0-9][a-z0-9_.-]*$/', $key)) {
+            throw new DomainException('设置键只能由小写字母、数字、点、下划线与连字符组成。');
+        }
         $setting = Db::one('SELECT * FROM settings WHERE key = ?', [$key]);
         if (!$setting) throw new DomainException('该设置项不存在。');
         $value = Support::str($this->app->request->input('value', ''));
@@ -44,7 +49,7 @@ final class SettingsController extends Controller
         if (isset(self::RULES[$key])) {
             $rule = self::RULES[$key];
             if (isset($rule[0]) && is_int($rule[0])) {
-                if (!is_numeric($value)) throw new DomainException('该设置项必须是数字。');
+                if (!preg_match('/^-?\d+$/', $value)) throw new DomainException('该设置项必须是整数。');
                 $number = (int) $value;
                 if ($number < $rule[0] || $number > $rule[1]) throw new DomainException("该设置项应在 {$rule[0]} 到 {$rule[1]} 之间。");
                 $value = (string) $number;
