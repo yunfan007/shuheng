@@ -598,7 +598,9 @@ function Invoke-NpmBuild {
     $npm = Get-NpmCommand
     $nodeModules = Join-Path $Directory 'node_modules'
 
-    if ($ForceInstall -or -not (Test-Path -LiteralPath $nodeModules)) {
+    # 仅判断目录存在不够：npm 安装中断或被部分清理时 node_modules 仍在，但 vite 可执行文件已缺失。
+    $viteEntry = Join-Path $nodeModules '.bin\vite.cmd'
+    if ($ForceInstall -or -not (Test-Path -LiteralPath $viteEntry)) {
         Write-Step "安装 $Label 前端依赖"
         Invoke-External -FilePath $npm -Arguments @('ci', '--no-audit', '--no-fund') `
             -WorkingDirectory $Directory -Description "$Label 前端依赖安装"
