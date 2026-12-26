@@ -107,8 +107,9 @@ final class ElectionService
         $termMonths = $election['term_months'] ? (int) $election['term_months'] : ($unit['term_months'] ? (int) $unit['term_months'] : null);
         $endAt = $termMonths ? (new \DateTimeImmutable("+{$termMonths} months", new \DateTimeZone('UTC')))->format(Support::DATE_FORMAT) : null;
 
-        Db::begin();
-        try {
+        // 使用可感知嵌套的事务封装：开票入口本身可能已在外层事务中（如 VotesController 抢占结束权后），
+        // 若这里手动 begin/commit，会把外层事务提前提交，破坏“计票 + 任职落地 + 审计”的原子性。
+        Db::transaction(function () use ($electionId, $winners, $orgId, $role, $now, $endAt, $election) {
             // 新一届产生后，原同职任职转为历史；不删除记录，便于审计连任届数。
             Db::update('appointments', ['revoked_at' => $now, 'end_at' => $now], "org_unit_id = ? AND role_id = ? AND revoked_at IS NULL", [$orgId, $role['id']]);
             foreach ($winners as $winner) {
@@ -130,11 +131,7 @@ final class ElectionService
                 (new App())->notify($winner['memberId'], '选举结果', "您已当选{$election['title']}，任期自即日起。", 'Vote', 'election', $electionId);
             }
             Db::update('elections', ['result_applied_at' => $now], 'id = ?', [$electionId]);
-            Db::commit();
-        } catch (\Throwable $e) {
-            Db::rollback();
-            throw $e;
-        }
+        });
     }
 
     public static function canBeCandidate(array $member): ?string
