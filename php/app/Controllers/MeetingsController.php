@@ -22,6 +22,20 @@ final class MeetingsController extends Controller
         [$page, $size, $offset] = Support::page($this->app->request->int('page', 1), $this->app->request->int('pageSize', 20));
         $where = ['1=1'];
         $params = [];
+        // 与 ASP.NET 一致：仅可见本人召集、本机关、管辖机关或受邀/已参加的会议，避免会议列表泄露到无关会员。
+        $managedIds = Auth::managedScope((int) $member['id']);
+        $visible = ['m.host_id = ?', 'EXISTS (SELECT 1 FROM meeting_participants mp WHERE mp.meeting_id = m.id AND mp.member_id = ?)'];
+        $params[] = (int) $member['id'];
+        $params[] = (int) $member['id'];
+        if (!empty($member['org_unit_id'])) {
+            $visible[] = 'm.org_unit_id = ?';
+            $params[] = (int) $member['org_unit_id'];
+        }
+        if ($managedIds) {
+            $visible[] = 'm.org_unit_id IN (' . implode(',', array_fill(0, count($managedIds), '?')) . ')';
+            array_push($params, ...array_map('intval', $managedIds));
+        }
+        $where[] = '(' . implode(' OR ', $visible) . ')';
         $status = Support::str($this->app->request->query('status'));
         if ($status !== '') { $where[] = 'm.status = ?'; $params[] = $status; }
         $q = Support::str($this->app->request->query('q'));
@@ -77,6 +91,7 @@ final class MeetingsController extends Controller
         $orgId = Support::int($data['orgUnitId'] ?? 0);
         if (!$orgId) throw new DomainException('会议必须指定所属机关。');
         $org = $this->requireOrg($orgId);
+        if (empty($org['is_active'])) throw new DomainException('会议机关不存在或已停用。');
         if (in_array($org['type'], ['Assembly', 'StandingCommittee', 'AuditBoard'], true)) {
             throw new DomainException('大会、常委会与审计席不设日常会议场所；大会职权请使用全员表决。');
         }
@@ -90,11 +105,18 @@ final class MeetingsController extends Controller
             'agenda' => Support::str($data['agenda'] ?? ''), 'minutes' => '', 'created_at' => Support::now(),
         ]);
         Db::insert('meeting_participants', ['meeting_id' => $id, 'member_id' => $member['id'], 'is_host' => 1, 'is_muted' => 0, 'joined_at' => Support::now(), 'left_at' => '', 'created_at' => Support::now()]);
+        $now = Support::now();
         $invited = $data['participantIds'] ?? [];
         if (is_array($invited)) {
             foreach (array_unique(array_map('intval', $invited)) as $mid) {
                 if ($mid <= 0 || $mid === (int) $member['id']) continue;
                 if (!Db::exists('members', "id = ? AND status = 'Active'", [$mid])) continue;
+                // 受邀者先登记为“尚未签到”（left_at 记为当前），从而可以查看会议详情并在签到后入场；
+                // 未签到前不会出现在“在场人员”列表中，也不具备发言资格。
+                Db::insert('meeting_participants', [
+                    'meeting_id' => $id, 'member_id' => $mid, 'is_host' => 0, 'is_muted' => 0,
+                    'joined_at' => $now, 'left_at' => $now, 'created_at' => $now,
+                ]);
                 $this->app->notify($mid, '会议邀请：' . $title, '时间：' . $scheduled . '；召集人：' . $member['display_name'], 'Meeting', 'meeting', $id);
             }
         }
@@ -108,6 +130,12 @@ final class MeetingsController extends Controller
         $meeting = $this->find('meetings', (int) $id, '会议不存在。');
         if (!in_array($meeting['status'], ['Scheduled', 'Active'], true)) throw new DomainException('该会议当前不可签到。');
         if (!in_array($member['status'], ['Active'], true)) throw new \Shuheng\ForbiddenException('停权、封禁或待审批会员不能参会。');
+        $orgId = $meeting['org_unit_id'] ? (int) $meeting['org_unit_id'] : 0;
+        $allowed = (int) $meeting['host_id'] === (int) $member['id']
+            || ($orgId > 0 && !empty($member['org_unit_id']) && (int) $member['org_unit_id'] === $orgId)
+            || ($orgId > 0 && in_array($orgId, Auth::managedScope((int) $member['id']), true))
+            || Db::exists('meeting_participants', 'meeting_id = ? AND member_id = ?', [$meeting['id'], $member['id']]);
+        if (!$allowed) throw new \Shuheng\ForbiddenException('该会议不面向您所在机关，无法签到。');
         $existing = Db::one('SELECT * FROM meeting_participants WHERE meeting_id = ? AND member_id = ?', [$meeting['id'], $member['id']]);
         if ($existing) {
             Db::update('meeting_participants', ['left_at' => '', 'joined_at' => Support::now()], 'id = ?', [$existing['id']]);
