@@ -169,12 +169,14 @@ final class DocumentsController extends Controller
         $newVisibility = $this->enumField($data, 'visibility', ['All', 'OrgUnit', 'Specific'],
             (string) $document['visibility'], '可见范围');
 
+        // 仅在本次确实提交名单时校验新名单；历史名单中若有人注销或机关停用，
+        // 不应因此阻断对说明等普通字段的修改，也不应悄悄删改原有名单。
         $newVisibleOrgIds = $has('visibleOrgUnitIds')
             ? $this->validateTargets(Support::str($data['visibleOrgUnitIds']), 'org')
-            : $this->validateTargets((string) $document['visible_org_unit_ids'], 'org');
+            : (string) $document['visible_org_unit_ids'];
         $newVisibleMemberIds = $has('visibleMemberIds')
             ? $this->validateTargets(Support::str($data['visibleMemberIds']), 'member')
-            : $this->validateTargets((string) $document['visible_member_ids'], 'member');
+            : (string) $document['visible_member_ids'];
         if ($newVisibility !== 'Specific') {
             $newVisibleOrgIds = '';
             $newVisibleMemberIds = '';
@@ -186,8 +188,8 @@ final class DocumentsController extends Controller
                 || $newVersion !== (string) $document['version'];
             $securityChange = $newClassification !== (string) $document['classification']
                 || $newVisibility !== (string) $document['visibility']
-                || $newVisibleOrgIds !== $this->validateTargets((string) $document['visible_org_unit_ids'], 'org')
-                || $newVisibleMemberIds !== $this->validateTargets((string) $document['visible_member_ids'], 'member');
+                || $newVisibleOrgIds !== (string) $document['visible_org_unit_ids']
+                || $newVisibleMemberIds !== (string) $document['visible_member_ids'];
             if ($substantiveChange || $securityChange) {
                 throw new DomainException('已生效文书之标题、类别、版本、密级与可见范围不得直接改写；如有变更，应另拟新版本并重新用印。');
             }
