@@ -28,11 +28,20 @@ final class KeysController extends Controller
         return $this->ok($keys);
     }
 
+    private const MAX_ARMORED_KEY_LENGTH = 200000;
+
     public function publicKey(): Response
     {
         $member = $this->app->requireMember();
         $armored = trim((string) $this->app->request->input('armoredKey', ''));
+        if ($armored === '') throw new DomainException('公钥内容不可为空。');
+        if (strlen($armored) > self::MAX_ARMORED_KEY_LENGTH) throw new DomainException('公钥内容过大。');
         $info = $this->inspect($armored, 'PUBLIC KEY BLOCK');
+        // 与 ASP.NET 对齐：已寄存配套私钥时不允许换成另一把公钥，否则密钥对会失配。
+        $storedPrivate = Db::one("SELECT * FROM gpg_keys WHERE owner_type = 'Member' AND owner_id = ? AND key_type = 'Private'", [$member['id']]);
+        if ($storedPrivate && strtoupper((string) $storedPrivate['fingerprint']) !== strtoupper($info['fingerprint'])) {
+            throw new DomainException('已寄存其他公钥之私钥，请先删除旧私钥，再更换公钥。');
+        }
         $existing = Db::one("SELECT * FROM gpg_keys WHERE owner_type = 'Member' AND owner_id = ? AND key_type = 'Public'", [$member['id']]);
         $now = Support::now();
         if ($existing) {
@@ -49,10 +58,13 @@ final class KeysController extends Controller
         $member = $this->app->requireMember();
         $armored = trim((string) $this->app->request->input('armoredKey', ''));
         $passphrase = (string) $this->app->request->input('passphrase', '');
+        if ($armored === '') throw new DomainException('私钥内容不可为空。');
+        if (strlen($armored) > self::MAX_ARMORED_KEY_LENGTH) throw new DomainException('私钥内容过大。');
         $info = $this->inspect($armored, 'PRIVATE KEY BLOCK');
         $public = Db::one("SELECT * FROM gpg_keys WHERE owner_type = 'Member' AND owner_id = ? AND key_type = 'Public'", [$member['id']]);
-        if ($public && strtoupper($public['fingerprint']) !== strtoupper($info['fingerprint'])) {
-            throw new DomainException('私钥与已登记公钥的指纹不一致，请先核对密钥对。');
+        if (!$public) throw new DomainException('请先登记与私钥配套之公钥，再寄存私钥。');
+        if (strtoupper($public['fingerprint']) !== strtoupper($info['fingerprint'])) {
+            throw new DomainException('私钥与已登记公钥不配套（指纹不一致），请核对后重试。');
         }
         $encrypted = $this->encrypt($armored, $passphrase);
         $existing = Db::one("SELECT * FROM gpg_keys WHERE owner_type = 'Member' AND owner_id = ? AND key_type = 'Private'", [$member['id']]);
@@ -71,6 +83,8 @@ final class KeysController extends Controller
         $this->app->requireAdmin();
         $org = $this->requireOrg((int) $id);
         $armored = trim((string) $this->app->request->input('armoredKey', ''));
+        if ($armored === '') throw new DomainException('公钥内容不可为空。');
+        if (strlen($armored) > self::MAX_ARMORED_KEY_LENGTH) throw new DomainException('公钥内容过大。');
         $info = $this->inspect($armored, 'PUBLIC KEY BLOCK');
         $existing = Db::one("SELECT * FROM gpg_keys WHERE owner_type = 'OrgUnit' AND owner_id = ? AND key_type = 'Public'", [$org['id']]);
         $now = Support::now();
@@ -127,6 +141,7 @@ final class KeysController extends Controller
         $payload = (string) $this->app->request->input('payload', '');
         $passphrase = (string) $this->app->request->input('passphrase', '');
         if ($payload === '') throw new DomainException('待签名内容不能为空。');
+        if (mb_strlen($payload) > 20000) throw new DomainException('待签内容不应超过二万字符。');
         $private = Db::one("SELECT * FROM gpg_keys WHERE owner_type = 'Member' AND owner_id = ? AND key_type = 'Private'", [$member['id']]);
         if (!$private) throw new DomainException('尚未寄存私钥。');
         $armored = $this->decrypt((string) $private['encrypted_key_data']);
