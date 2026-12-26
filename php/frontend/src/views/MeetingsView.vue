@@ -15,7 +15,20 @@ const state = reactive({ items: [], total: 0, page: 1, pageSize: 20, error: '' }
 const orgUnits = ref([])
 const showCreate = ref(false)
 const busy = ref(false)
-const form = reactive({ title: '', description: '', orgUnitId: null, scheduledAt: '', agenda: '' })
+const form = reactive({ title: '', description: '', orgUnitId: null, scheduledAt: '', agenda: '', participantIds: [] })
+const memberOptions = ref([])
+const memberQuery = ref('')
+
+// 受邀会员可以是本机关之外的成员；后端会重新校验在册状态并发送会议邀请通知。
+async function searchMembers() {
+  try {
+    const data = await api.get('/members', { q: memberQuery.value.trim(), status: 'Active', pageSize: 50 })
+    const selected = new Set(form.participantIds)
+    // 已勾选的会员即使不在当前搜索结果里也保留在选项中，避免搜索后看不见已选人员。
+    const selectedRows = memberOptions.value.filter((m) => selected.has(m.id) && !data.items.some((x) => x.id === m.id))
+    memberOptions.value = [...data.items, ...selectedRows]
+  } catch { /* 会员检索失败不阻断会议表单其他字段填写 */ }
+}
 
 async function load() {
   try {
@@ -46,6 +59,7 @@ async function submit() {
 onMounted(async () => {
   await load()
   try { orgUnits.value = await api.get('/org-units', { operational: true }) } catch { /* ignore */ }
+  await searchMembers()
 })
 </script>
 
@@ -93,6 +107,18 @@ onMounted(async () => {
       <div class="col-md-6"><label class="form-label small">开会时间 *</label><input v-model="form.scheduledAt" type="datetime-local" class="form-control" /></div>
       <div class="col-12"><label class="form-label small">议题</label><textarea v-model="form.agenda" class="form-control" rows="3"></textarea></div>
       <div class="col-12"><label class="form-label small">说明</label><input v-model="form.description" class="form-control" /></div>
+      <div class="col-12">
+        <label class="form-label small">受邀参会人员（可选，可多选）</label>
+        <input v-model="memberQuery" class="form-control form-control-sm" placeholder="输入姓名或会内称谓搜索在册会员" @input="searchMembers" />
+        <div class="border rounded p-2 mt-2" style="max-height: 180px; overflow-y: auto">
+          <div v-if="!memberOptions.length" class="small muted">没有匹配的在册会员</div>
+          <div v-for="m in memberOptions" :key="m.id" class="form-check">
+            <input :id="`meeting-invite-${m.id}`" v-model="form.participantIds" class="form-check-input" type="checkbox" :value="m.id" />
+            <label class="form-check-label small" :for="`meeting-invite-${m.id}`">{{ m.displayName }} <span class="muted">（{{ m.handle }}）</span></label>
+          </div>
+        </div>
+        <div class="form-text">已选 {{ form.participantIds.length }} 人；受邀者可在会议详情签到入场，未签到前不计入在场名单。</div>
+      </div>
     </div>
   </AppModal>
 </template>
