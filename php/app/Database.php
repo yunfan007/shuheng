@@ -37,12 +37,25 @@ final class Db
         self::$pdo->exec($schema);
 
         $count = (int) self::val('SELECT COUNT(*) FROM members');
-        if ($count === 0) {
-            require_once SHUHENG_ROOT . '/database/seed.php';
-            seed_database(self::$pdo);
-        }
         require_once SHUHENG_ROOT . '/database/judicial_seed.php';
-        seed_judicial(self::$pdo);
+        if ($count === 0) {
+            // 首次初始化会把数百条种子数据逐条写入 SQLite。若不包事务，每次 INSERT 都会单独提交并落盘，
+            // 在部分环境下会超过脚本最大执行时间，留下只写入一半的数据库。整段放入同一事务后既更快，
+            // 也保证失败时完整回滚，下一次请求可以从空库重新初始化。
+            self::$pdo->beginTransaction();
+            try {
+                require_once SHUHENG_ROOT . '/database/seed.php';
+                seed_database(self::$pdo);
+                seed_judicial(self::$pdo);
+                self::$pdo->commit();
+            } catch (\Throwable $e) {
+                if (self::$pdo->inTransaction()) self::$pdo->rollBack();
+                throw $e;
+            }
+        } else {
+            // 已有数据的库只需幂等补齐司法职务与罪名目录，不覆盖管理员后续修改。
+            seed_judicial(self::$pdo);
+        }
         foreach (['wallet', 'charter'] as $module) {
             $sql = file_get_contents(SHUHENG_ROOT . '/database/' . $module . '.sql');
             if ($sql === false) throw new \RuntimeException("缺少 {$module} 数据库结构文件。");
