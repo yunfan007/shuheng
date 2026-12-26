@@ -159,7 +159,7 @@
 
 ```powershell
 $env:SHUHENG_MASTER_KEY = "请替换为至少 32 字节的随机串"
-$env:Platform__FounderPassword = "请替换为至少 12 位且非演示口令的会长初始口令"
+$env:Platform__FounderPassword = "请替换为至少 12 位独立强口令"
 dotnet .\Shuheng.Api.dll --urls http://127.0.0.1:5080
 ```
 
@@ -175,7 +175,7 @@ npm run build
 cd ../..
 
 $env:SHUHENG_MASTER_KEY = "请替换为至少 32 字节的随机串"
-$env:Platform__FounderPassword = "请替换为至少 12 位且非演示口令的会长初始口令"
+$env:Platform__FounderPassword = "请替换为至少 12 位独立强口令"
 dotnet run --project src/Shuheng.Api --urls http://127.0.0.1:5080
 ```
 
@@ -188,11 +188,14 @@ cd shuheng/php
 # 仅构建前端时需要 Node.js
 cd frontend && npm install && npm run build && cd ..
 
+# 首次初始化必须提供独立初始口令（至少 12 位），仓库不内置默认口令
+export SHUHENG_FOUNDER_PASSWORD='请替换为至少 12 位独立强口令'
+
 # 本机试运行（生产环境请用 Apache/Nginx + PHP-FPM）
 php -S 127.0.0.1:8080 -t public public/router.php
 ```
 
-首次启动会自动建库、建目录并写入种子数据；演示账号与初始口令见各实现 README。**首次登录后请立即修改全部初始口令。** PHP 版可在首次初始化前用环境变量 `SHUHENG_FOUNDER_PASSWORD` 设置会长初始口令；ASP.NET 版正式库首次启动必须在 `Platform__FounderPassword` 中提供不少于 12 位且非演示口令的会长初始口令，且不会写入演示账号。
+首次启动会自动建库、建目录并写入种子数据；仓库不内置任何默认口令，首次初始化必须提供独立初始口令。**首次登录后请立即修改全部初始口令。** PHP 版在首次初始化前设置环境变量 `SHUHENG_FOUNDER_PASSWORD`（演示账号共用该初始口令）；ASP.NET 版在首次初始化前设置 `Platform__FounderPassword` 或 `SHUHENG_FOUNDER_PASSWORD` 均不少于 12 位，开发环境写入的演示账号共用该口令，正式库只创建会长账号。
 
 ## 统一构建
 

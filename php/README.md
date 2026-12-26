@@ -147,7 +147,7 @@ npm run build
 
 钱包与纲要接口位于 `/api/wallet` 与 `/api/charter`：`GET /wallet/cards` 支持 `batch`（4–32 位十六进制前缀）与 `status` 筛选并返回 `counts`；`POST /wallet/redeem` 只从请求体读取卡密并按会员限流；`GET /charter` 返回章条目录，`/charter/records` 用于履办登记与办理。完整接口表见仓库根 README。
 
-初始口令：`Dfrisc@2026!`。生产环境请在首次初始化前设置环境变量 `SHUHENG_FOUNDER_PASSWORD`（至少 12 位独立强口令）覆盖 `founder` 的默认口令。
+初始口令：仓库不内置任何默认口令。首次初始化前必须设置环境变量 `SHUHENG_FOUNDER_PASSWORD`（至少 12 位独立强口令），种子写入的全部账号共用该初始口令；未设置或不足 12 位时初始化会明确报错。**首次登录后请立即修改全部初始口令，生产环境建议删除或停用不需要的演示账号。**
 
 ---
 

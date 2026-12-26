@@ -124,11 +124,11 @@
 
 ```powershell
 $env:SHUHENG_MASTER_KEY = "请替换为至少 32 字节的随机串"
-$env:Platform__FounderPassword = "请替换为至少 12 位且非演示口令的会长初始口令"
+$env:Platform__FounderPassword = "请替换为至少 12 位独立强口令"
 dotnet .\Shuheng.Api.dll --urls http://127.0.0.1:5080
 ```
 
-浏览器打开 <http://127.0.0.1:5080>。首次启动会自动创建 SQLite 数据库与上传目录：开发环境按配置写入演示数据；非开发环境用于正式库，首次启动必须提供会长初始口令，且不会写入演示账号。`Platform__FounderPassword` 只在首次建库创建会长时使用，初始化完成后可从环境配置中移除。
+浏览器打开 <http://127.0.0.1:5080>。首次启动会自动创建 SQLite 数据库与上传目录：开发环境按配置写入演示数据；非开发环境用于正式库，不会写入演示账号。首次初始化必须提供至少 12 位独立初始口令（`Platform__FounderPassword` 或 `SHUHENG_FOUNDER_PASSWORD`），否则启动会明确报错；开发环境的演示账号共用该口令，正式库只创建会长账号。该口令只在首次建库写入种子时使用，初始化完成后可从环境配置中移除。
 
 ### 方式二：从源码运行
 
@@ -146,11 +146,11 @@ cd ../..
 
 # 2. 设置主密钥与会长初始口令并启动
 $env:SHUHENG_MASTER_KEY = "请替换为至少 32 字节的随机串"
-$env:Platform__FounderPassword = "请替换为至少 12 位且非演示口令的会长初始口令"
+$env:Platform__FounderPassword = "请替换为至少 12 位独立强口令"
 dotnet run --project src/Shuheng.Api --urls http://127.0.0.1:5080
 ```
 
-> **首次登录后请立即修改初始口令。** 种子账号仅用于初始化；正式库首次启动必须设置 `Platform__FounderPassword`（至少 12 位且不得为演示口令），否则启动会明确报错。演示账号仅在开发环境且 `Platform:SeedDemoData` 开启时写入。
+> **首次登录后请立即修改初始口令。** 仓库不内置任何默认口令或演示口令；首次初始化必须设置 `Platform__FounderPassword` 或 `SHUHENG_FOUNDER_PASSWORD`（至少 12 位独立强口令），否则启动会明确报错。开发环境且 `Platform:SeedDemoData` 开启时写入的演示账号共用该初始口令，正式库不会写入演示账号。
 
 ### 配置
 
@@ -160,7 +160,7 @@ dotnet run --project src/Shuheng.Api --urls http://127.0.0.1:5080
 | `Database:Provider` | `SHUHENG_DB_PROVIDER` | `Sqlite`（默认）或 `MySql` |
 | `ConnectionStrings:Default` | `SHUHENG_CONNECTION` | 数据库连接串 |
 | `Platform:SeedDemoData` | `SHUHENG_SEED_DEMO` | 仅开发环境生效；是否写入演示数据（默认开启） |
-| `Platform:FounderPassword` | `Platform__FounderPassword` | 正式库首次启动创建会长的口令，至少 12 位且不得为演示口令 |
+| `Platform:FounderPassword` | `Platform__FounderPassword` / `SHUHENG_FOUNDER_PASSWORD` | 首次初始化必须提供的初始口令，至少 12 位独立强口令；仓库不内置默认口令 |
 | `Platform:UploadRoot` | `SHUHENG_UPLOAD_ROOT` | 上传文件根目录 |
 
 ## 目录结构
