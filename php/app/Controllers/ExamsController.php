@@ -436,14 +436,18 @@ final class ExamsController extends Controller
         $status = $graded['manualPending'] > 0 ? 'Submitted' : 'Graded';
         $total = $graded['objectiveScore'];
         $passed = $status === 'Graded' && $total >= (float) $paper['pass_score'];
-        Db::update('exam_attempts', [
-            'answers_json' => Support::encodeJson($answers), 'submitted_at' => Support::now(),
-            'objective_score' => $graded['objectiveScore'], 'total_score' => $total, 'passed' => $passed ? 1 : 0,
-            'status' => $status,
-        ], 'id = ?', [$attempt['id']]);
-        Db::update('exam_registrations', ['status' => 'Admitted'], 'id = ?', [$reg['id']]);
-        if ($status === 'Graded') $this->issueCertificateIfPassed($reg, $paper, $total);
-        $this->app->notify((int) $reg['member_id'], '答卷已提交', $status === 'Graded' ? '客观题已自动评阅。' : '简答题待人工评阅。', 'Exam', 'exam_attempt', (int) $attempt['id']);
+        // 提交答卷、发证与通知需要同一事务；并用状态条件更新防止重复提交并发时重复发证。
+        Db::transaction(function () use ($attempt, $reg, $paper, $answers, $graded, $status, $total, $passed) {
+            $changed = Db::update('exam_attempts', [
+                'answers_json' => Support::encodeJson($answers), 'submitted_at' => Support::now(),
+                'objective_score' => $graded['objectiveScore'], 'total_score' => $total, 'passed' => $passed ? 1 : 0,
+                'status' => $status,
+            ], "id = ? AND status = 'InProgress'", [$attempt['id']]);
+            if ($changed !== 1) throw new DomainException('答卷已提交。');
+            Db::update('exam_registrations', ['status' => 'Admitted'], 'id = ?', [$reg['id']]);
+            if ($status === 'Graded') $this->issueCertificateIfPassed($reg, $paper, $total);
+            $this->app->notify((int) $reg['member_id'], '答卷已提交', $status === 'Graded' ? '客观题已自动评阅。' : '简答题待人工评阅。', 'Exam', 'exam_attempt', (int) $attempt['id']);
+        });
         return $this->ok(['objectiveScore' => $graded['objectiveScore'], 'pending' => $graded['manualPending'], 'status' => $status]);
     }
 
@@ -460,14 +464,18 @@ final class ExamsController extends Controller
         if ($subjective < 0 || $subjective > $essayMax) throw new DomainException('主观分应在 0 到 ' . $essayMax . ' 之间。');
         $total = (float) $attempt['objective_score'] + $subjective;
         $passed = $total >= (float) $paper['pass_score'];
-        Db::update('exam_attempts', [
-            'subjective_score' => $subjective, 'total_score' => $total, 'passed' => $passed ? 1 : 0,
-            'grader_id' => $this->app->member['id'], 'graded_at' => Support::now(), 'status' => 'Graded',
-            'remark' => Support::str($this->app->request->input('remark', '')),
-        ], 'id = ?', [$attempt['id']]);
-        if ($passed) $this->issueCertificateIfPassed($reg, $paper, $total);
-        $this->app->notify((int) $reg['member_id'], '考试成绩已发布', '总分 ' . $total . ($passed ? '，通过。' : '，未通过。'), 'Exam', 'exam_attempt', (int) $attempt['id']);
-        $this->app->audit('评阅答卷', 'exam', '答卷 ' . $attempt['id']);
+        // 人工评分、发证、通知与审计同事务，且用条件更新避免两位管理员同时评分造成重复发证。
+        Db::transaction(function () use ($attempt, $reg, $paper, $subjective, $total, $passed) {
+            $changed = Db::update('exam_attempts', [
+                'subjective_score' => $subjective, 'total_score' => $total, 'passed' => $passed ? 1 : 0,
+                'grader_id' => $this->app->member['id'], 'graded_at' => Support::now(), 'status' => 'Graded',
+                'remark' => Support::str($this->app->request->input('remark', '')),
+            ], "id = ? AND status = 'Submitted'", [$attempt['id']]);
+            if ($changed !== 1) throw new DomainException('该答卷已被其他管理员评阅。');
+            if ($passed) $this->issueCertificateIfPassed($reg, $paper, $total);
+            $this->app->notify((int) $reg['member_id'], '考试成绩已发布', '总分 ' . $total . ($passed ? '，通过。' : '，未通过。'), 'Exam', 'exam_attempt', (int) $attempt['id']);
+            $this->app->audit('评阅答卷', 'exam', '答卷 ' . $attempt['id']);
+        });
         return $this->ok(['totalScore' => $total, 'passed' => $passed]);
     }
 
