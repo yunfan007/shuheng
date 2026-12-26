@@ -292,13 +292,25 @@ public sealed class DocumentsController(
         if (request.Visibility is not null) document.Visibility = request.Visibility.Value;
         if (document.Classification == Classification.Secret && document.Visibility == Visibility.All)
             throw new DomainRuleException("机密文书不得设为全员可见；请选择本机关或指定人员。");
-        if (request.VisibleOrgUnitIds is not null) document.VisibleOrgUnitIds = request.VisibleOrgUnitIds;
-        if (request.VisibleMemberIds is not null) document.VisibleMemberIds = request.VisibleMemberIds;
-        var targetError = await ValidateVisibilityTargetsAsync(document.VisibleOrgUnitIds, document.VisibleMemberIds, ct);
-        if (targetError is not null) throw new DomainRuleException(targetError);
-        if (document.Visibility == Visibility.Specific &&
-            string.IsNullOrWhiteSpace(document.VisibleOrgUnitIds) && string.IsNullOrWhiteSpace(document.VisibleMemberIds))
-            throw new DomainRuleException("指定人员可见时，须填写可见会员或机关编号。");
+        if (document.Visibility != Visibility.Specific)
+        {
+            // 离开「指定人员可见」后清空旧名单，避免以后重新设为指定可见时意外沿用过期授权对象。
+            document.VisibleOrgUnitIds = "";
+            document.VisibleMemberIds = "";
+        }
+        else
+        {
+            // 只有本次提交了新名单才重新校验；历史名单中若有人注销或机关停用，不应阻断普通字段修改。
+            if (request.VisibleOrgUnitIds is not null) document.VisibleOrgUnitIds = request.VisibleOrgUnitIds;
+            if (request.VisibleMemberIds is not null) document.VisibleMemberIds = request.VisibleMemberIds;
+            if (request.VisibleOrgUnitIds is not null || request.VisibleMemberIds is not null)
+            {
+                var targetError = await ValidateVisibilityTargetsAsync(document.VisibleOrgUnitIds, document.VisibleMemberIds, ct);
+                if (targetError is not null) throw new DomainRuleException(targetError);
+            }
+            if (string.IsNullOrWhiteSpace(document.VisibleOrgUnitIds) && string.IsNullOrWhiteSpace(document.VisibleMemberIds))
+                throw new DomainRuleException("指定人员可见时，须填写可见会员或机关编号。");
+        }
         if (request.Description is not null) document.Description = request.Description;
         if (request.RetentionUntil is not null) document.RetentionUntil = request.RetentionUntil;
         if (request.Version is not null) document.Version = request.Version;
