@@ -104,11 +104,13 @@ final class ElectionsController extends Controller
             $seatCount = 2; $termMonths = 12; $maxTerms = 2;
         } elseif ($isSuccession) {
             $roleCode = $kind === 'PresidentSuccessor' ? 'FOUNDER' : 'VICE_FOUNDER';
+            $now = Support::now();
             $incumbentId = (int) Db::val(
                 "SELECT a.member_id FROM appointments a JOIN roles r ON r.id = a.role_id
                  WHERE a.org_unit_id = ? AND r.code = ? AND a.revoked_at IS NULL
+                   AND (a.start_at IS NULL OR a.start_at <= ?)
                    AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?) LIMIT 1",
-                [$orgId, $roleCode, Support::now()]
+                [$orgId, $roleCode, $now, $now]
             );
             if (!$incumbentId) throw new DomainException('该职务当前无人担任，不能发起继承选举。');
             if ($incumbentId !== (int) $member['id']) throw new DomainException('继承选举只能由原任者发起。');

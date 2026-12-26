@@ -256,11 +256,14 @@ final class DisciplineController extends Controller
     private function isAdjudicator(int $memberId): bool
     {
         if (Auth::isAdmin($memberId)) return true;
+        $now = Support::now();
         return (bool) Db::val(
             "SELECT COUNT(*) FROM appointments a JOIN org_units o ON o.id = a.org_unit_id
-             WHERE a.member_id = ? AND a.revoked_at IS NULL AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?)
+             WHERE a.member_id = ? AND a.revoked_at IS NULL
+               AND (a.start_at IS NULL OR a.start_at <= ?)
+               AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?)
                AND o.code IN ('COMMITTEE','AUDIT_BOARD')",
-            [$memberId, Support::now()]
+            [$memberId, $now, $now]
         );
     }
 

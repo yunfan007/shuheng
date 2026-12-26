@@ -1255,12 +1255,15 @@ final class JudicialController extends Controller
 
     private function notifyJudicial(string $title, string $body, int $caseId): void
     {
+        $now = Support::now();
         $rows = Db::all(
             "SELECT DISTINCT a.member_id FROM appointments a JOIN roles r ON r.id = a.role_id
              JOIN members m ON m.id = a.member_id AND m.status = 'Active'
-             WHERE a.revoked_at IS NULL AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?)
+             WHERE a.revoked_at IS NULL
+               AND (a.start_at IS NULL OR a.start_at <= ?)
+               AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?)
                AND r.code IN ('COMMITTEE_MEMBER','SECRETARY')",
-            [Support::now()]
+            [$now, $now]
         );
         foreach ($rows as $row) $this->app->notify((int) $row['member_id'], $title, $body, 'System', 'judicial', $caseId);
     }
