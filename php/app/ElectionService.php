@@ -118,6 +118,15 @@ final class ElectionService
                     'appointed_by_member_id' => null, 'start_at' => $now, 'end_at' => $endAt,
                     'term_no' => $prior + 1, 'revoked_at' => null, 'note' => '选举产生', 'created_at' => $now,
                 ]);
+                // 当选即成为该选举机关的机构成员；若已有主工作机关则保留原归属，
+                // 避免一次兼任选举抹掉原单位（与 ASP.NET 版一致）。
+                $winnerMember = Db::one('SELECT category, org_unit_id FROM members WHERE id = ?', [$winner['memberId']]);
+                if ($winnerMember) {
+                    Db::update('members', [
+                        'category' => 'Institutional',
+                        'org_unit_id' => $winnerMember['org_unit_id'] ?: $orgId,
+                    ], 'id = ?', [$winner['memberId']]);
+                }
                 (new App())->notify($winner['memberId'], '选举结果', "您已当选{$election['title']}，任期自即日起。", 'Vote', 'election', $electionId);
             }
             Db::update('elections', ['result_applied_at' => $now], 'id = ?', [$electionId]);
@@ -135,7 +144,7 @@ final class ElectionService
         if ($joined > strtotime('-6 months')) return '候选人须入会满六个月。';
         $recent = Db::count(
             'discipline_cases',
-            "subject_member_id = ? AND decided_at != '' AND decided_at > ? AND sanction_type IN ('Suspension','Expulsion')",
+            "subject_member_id = ? AND decided_at != '' AND decided_at > ? AND sanction_type NOT IN ('', 'None')",
             [$member['id'], date(Support::DATE_FORMAT, strtotime('-6 months'))]
         );
         if ($recent > 0) return '最近六个月内有生效违规记录者不得成为候选人。';
