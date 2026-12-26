@@ -58,6 +58,12 @@ final class TicketsController extends Controller
         $member = $this->app->requireMember();
         $this->expireOverdue();
         $ticket = $this->find('tickets', (int) $id, '工单不存在。');
+        // 工单正文可能含个人联系方式与办理材料，仅提交人、承办人、承办机关管理员与平台管理员可查看。
+        $canView = (int) $ticket['submitter_id'] === (int) $member['id']
+            || (int) $ticket['handler_id'] === (int) $member['id']
+            || Auth::isAdmin((int) $member['id'])
+            || Auth::canManage((int) $member['id'], (int) $ticket['receiver_org_unit_id']);
+        if (!$canView) throw new \Shuheng\ForbiddenException('您无权查看该工单。');
         $ticket['receiver'] = $this->orgName((int) $ticket['receiver_org_unit_id']);
         $ticket['submitter'] = $this->memberName((int) $ticket['submitter_id']);
         $ticket['handler'] = $this->memberName((int) $ticket['handler_id']);
@@ -115,6 +121,7 @@ final class TicketsController extends Controller
     public function update(string $id): Response
     {
         $member = $this->app->requireMember();
+        $this->assertActive($member);
         $this->expireOverdue();
         $ticket = $this->find('tickets', (int) $id, '工单不存在。');
         if (in_array($ticket['status'], self::CLOSED, true)) throw new DomainException('工单已结束，不能继续办理。');
@@ -150,6 +157,8 @@ final class TicketsController extends Controller
     public function close(string $id): Response
     {
         $member = $this->app->requireMember();
+        $this->assertActive($member);
+        $this->expireOverdue();
         $ticket = $this->find('tickets', (int) $id, '工单不存在。');
         if (in_array($ticket['status'], ['Closed', 'Expired', 'Rejected', 'Withdrawn'], true)) throw new DomainException('工单已结束。');
         $canHandle = Auth::isFounder((int) $member['id']) || Auth::canManage((int) $member['id'], (int) $ticket['receiver_org_unit_id']);
@@ -179,6 +188,7 @@ final class TicketsController extends Controller
             'to_status' => 'Withdrawn', 'remark' => Support::str($this->app->request->input('remark')), 'created_at' => $now,
         ]);
         $this->app->notifyOrgAdmins((int) $ticket['receiver_org_unit_id'], '工单已撤回', $ticket['title'], 'Ticket', 'ticket', (int) $ticket['id']);
+        $this->app->audit('撤回工单', 'ticket', $ticket['code']);
         return $this->ok(['ok' => true]);
     }
 
@@ -187,11 +197,18 @@ final class TicketsController extends Controller
         $now = Support::now();
         $rows = Db::all("SELECT * FROM tickets WHERE status NOT IN ('Resolved','Closed','Expired','Rejected','Withdrawn') AND deadline != '' AND deadline < ?", [$now]);
         foreach ($rows as $ticket) {
-            Db::update('tickets', ['status' => 'Expired', 'closed_at' => $now, 'updated_at' => $now], 'id = ?', [$ticket['id']]);
+            // 条件更新防止并发请求重复写入逾期记录与重复通知。
+            $changed = Db::update('tickets', ['status' => 'Expired', 'closed_at' => $now, 'updated_at' => $now],
+                "id = ? AND status NOT IN ('Resolved','Closed','Expired','Rejected','Withdrawn')", [(int) $ticket['id']]);
+            if ($changed !== 1) continue;
             Db::insert('ticket_updates', [
                 'ticket_id' => $ticket['id'], 'member_id' => null, 'action' => '逾期自动关闭', 'from_status' => $ticket['status'],
                 'to_status' => 'Expired', 'remark' => '超过办理期限，系统自动关闭。', 'created_at' => $now,
             ]);
+            $this->app->notify((int) $ticket['submitter_id'], '工单已逾期关闭：' . $ticket['title'],
+                '该工单已超过办理期限，系统已自动关闭。', 'Ticket', 'ticket', (int) $ticket['id']);
+            $this->app->notifyOrgAdmins((int) $ticket['receiver_org_unit_id'], '工单逾期关闭：' . $ticket['title'],
+                '编号 ' . $ticket['code'] . ' 已超过办理期限并自动关闭。', 'Ticket', 'ticket', (int) $ticket['id']);
         }
     }
 }
