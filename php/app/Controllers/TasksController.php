@@ -269,6 +269,10 @@ final class TasksController extends Controller
         $changed = Db::update('escort_tasks', ['taker_id' => null, 'status' => 'Open'], 'id = ? AND status = \'Assigned\'', [$task['id']]);
         if ($changed !== 1) throw new DomainException('任务状态已变化，请刷新后重试。');
         $this->event($task['id'], (int) $member['id'], '退回', Support::str($this->app->request->input('note', '')));
+        // 退回后任务重新开放，通知发布人与原承接人（排除操作者本人），避免对方不知道任务已回到待接单。
+        foreach (array_unique(array_filter([(int) $task['dispatcher_id'], (int) $task['taker_id']], fn ($id) => $id > 0 && $id !== (int) $member['id'])) as $targetId) {
+            $this->app->notify($targetId, '任务已退回待接单：' . $task['title'], $member['display_name'] . ' 退回了该任务，任务重新开放承接。', 'Task', 'task', (int) $task['id']);
+        }
         return $this->ok(['ok' => true]);
     }
 
