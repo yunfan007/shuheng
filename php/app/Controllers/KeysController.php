@@ -154,57 +154,67 @@ final class KeysController extends Controller
     {
         if (!str_contains($armored, '-----BEGIN PGP ' . $marker . '-----')) throw new DomainException('不是有效的 PGP 密钥块。');
         $dir = $this->tempHome();
-        $file = $dir . '/key.asc';
-        file_put_contents($file, $armored);
-        $result = $this->gpg($dir, ['--batch', '--with-colons', '--import-options', 'show-only', '--import', $file]);
-        @unlink($file);
-        $this->removeDir($dir);
-        if ($result['code'] !== 0 && !str_contains($result['out'], 'fpr')) {
-            throw new DomainException('GnuPG 无法解析该密钥：' . mb_substr(trim($result['err']), 0, 200));
+        try {
+            $file = $dir . '/key.asc';
+            file_put_contents($file, $armored);
+            $result = $this->gpg($dir, ['--batch', '--with-colons', '--import-options', 'show-only', '--import', $file]);
+            if ($result['code'] !== 0 && !str_contains($result['out'], 'fpr')) {
+                throw new DomainException('GnuPG 无法解析该密钥：' . mb_substr(trim($result['err']), 0, 200));
+            }
+            $fingerprint = '';
+            $algo = '';
+            foreach (explode("\n", $result['out']) as $line) {
+                $cols = explode(':', $line);
+                if (($cols[0] ?? '') === 'fpr' && $fingerprint === '') $fingerprint = strtoupper(trim($cols[9] ?? ''));
+                if (($cols[0] ?? '') === 'pub' && $algo === '') $algo = trim($cols[3] ?? '');
+            }
+            if ($fingerprint === '') throw new DomainException('未能从密钥中解析出指纹。');
+            return ['fingerprint' => $fingerprint, 'key_id' => substr($fingerprint, -16), 'algorithm' => $algo];
+        } finally {
+            // 无论解析成功、失败还是 GnuPG 启动异常，都清理临时钥匙环与其中的密钥材料。
+            $this->removeDir($dir);
         }
-        $fingerprint = '';
-        $algo = '';
-        foreach (explode("\n", $result['out']) as $line) {
-            $cols = explode(':', $line);
-            if (($cols[0] ?? '') === 'fpr' && $fingerprint === '') $fingerprint = strtoupper(trim($cols[9] ?? ''));
-            if (($cols[0] ?? '') === 'pub' && $algo === '') $algo = trim($cols[3] ?? '');
-        }
-        if ($fingerprint === '') throw new DomainException('未能从密钥中解析出指纹。');
-        return ['fingerprint' => $fingerprint, 'key_id' => substr($fingerprint, -16), 'algorithm' => $algo];
     }
 
     private function detachSign(string $privateArmored, string $passphrase, string $payload): string
     {
         $dir = $this->tempHome();
-        $keyFile = $dir . '/private.asc';
-        $payloadFile = $dir . '/payload.txt';
-        $sigFile = $dir . '/payload.sig';
-        file_put_contents($keyFile, $privateArmored);
-        file_put_contents($payloadFile, $payload);
-        $import = $this->gpg($dir, ['--batch', '--import', $keyFile]);
-        if ($import['code'] !== 0) { $this->removeDir($dir); throw new DomainException('私钥导入临时钥匙环失败。'); }
-        $args = ['--batch', '--yes', '--pinentry-mode', 'loopback'];
-        if ($passphrase !== '') $args[] = '--passphrase'; if ($passphrase !== '') $args[] = $passphrase;
-        array_push($args, '--armor', '--detach-sign', '--output', $sigFile, $payloadFile);
-        $sign = $this->gpg($dir, $args);
-        $signature = is_file($sigFile) ? (string) file_get_contents($sigFile) : '';
-        $this->removeDir($dir);
-        if ($sign['code'] !== 0 || $signature === '') throw new DomainException('签名失败，请检查私钥口令。');
-        return $signature;
+        try {
+            $keyFile = $dir . '/private.asc';
+            $payloadFile = $dir . '/payload.txt';
+            $sigFile = $dir . '/payload.sig';
+            file_put_contents($keyFile, $privateArmored);
+            file_put_contents($payloadFile, $payload);
+            $import = $this->gpg($dir, ['--batch', '--import', $keyFile]);
+            if ($import['code'] !== 0) throw new DomainException('私钥导入临时钥匙环失败。');
+            $args = ['--batch', '--yes', '--pinentry-mode', 'loopback'];
+            if ($passphrase !== '') $args[] = '--passphrase';
+            if ($passphrase !== '') $args[] = $passphrase;
+            array_push($args, '--armor', '--detach-sign', '--output', $sigFile, $payloadFile);
+            $sign = $this->gpg($dir, $args);
+            $signature = is_file($sigFile) ? (string) file_get_contents($sigFile) : '';
+            if ($sign['code'] !== 0 || $signature === '') throw new DomainException('签名失败，请检查私钥口令。');
+            return $signature;
+        } finally {
+            $this->removeDir($dir);
+        }
     }
 
     private function verifySignature(string $publicArmored, string $signature, string $payload): bool
     {
         if (!str_contains($signature, '-----BEGIN PGP SIGNATURE-----')) return false;
         $dir = $this->tempHome();
-        file_put_contents($dir . '/public.asc', $publicArmored);
-        file_put_contents($dir . '/payload.txt', $payload);
-        file_put_contents($dir . '/payload.sig', $signature);
-        $import = $this->gpg($dir, ['--batch', '--import', $dir . '/public.asc']);
-        if ($import['code'] !== 0) { $this->removeDir($dir); return false; }
-        $verify = $this->gpg($dir, ['--batch', '--verify', $dir . '/payload.sig', $dir . '/payload.txt']);
-        $this->removeDir($dir);
-        return $verify['code'] === 0;
+        try {
+            file_put_contents($dir . '/public.asc', $publicArmored);
+            file_put_contents($dir . '/payload.txt', $payload);
+            file_put_contents($dir . '/payload.sig', $signature);
+            $import = $this->gpg($dir, ['--batch', '--import', $dir . '/public.asc']);
+            if ($import['code'] !== 0) return false;
+            $verify = $this->gpg($dir, ['--batch', '--verify', $dir . '/payload.sig', $dir . '/payload.txt']);
+            return $verify['code'] === 0;
+        } finally {
+            $this->removeDir($dir);
+        }
     }
 
     private function gpg(string $home, array $args): array
@@ -230,8 +240,16 @@ final class KeysController extends Controller
 
     private function removeDir(string $dir): void
     {
-        if (!is_dir($dir)) return;
-        foreach (glob($dir . '/*') ?: [] as $file) if (is_file($file)) @unlink($file);
+        if (!is_dir($dir) || is_link($dir)) return;
+        // GnuPG 会在临时钥匙环下创建 private-keys-v1.d 等子目录，必须递归清理；
+        // 原实现只删顶层文件，rmdir 失败会让导入过的私钥材料残留在存储目录中。
+        $entries = @scandir($dir);
+        foreach ($entries ?: [] as $entry) {
+            if ($entry === '.' || $entry === '..') continue;
+            $path = $dir . DIRECTORY_SEPARATOR . $entry;
+            if (is_dir($path) && !is_link($path)) $this->removeDir($path);
+            else @unlink($path);
+        }
         @rmdir($dir);
     }
 
