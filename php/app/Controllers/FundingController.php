@@ -121,6 +121,10 @@ final class FundingController extends Controller
         $this->transition($funding, [
             'status' => $approve ? 'OrgApproved' : 'Rejected', 'org_opinion' => $opinion,
         ], $approve ? '机关初审通过' : '机关初审驳回', $opinion);
+        if ($approve) {
+            $this->notifyRoles(['COMMITTEE_MEMBER', 'FOUNDER'], '资金申请待工委会审议：' . $funding['purpose'],
+                '编号 ' . $funding['code'] . '，金额 ' . $funding['amount'] . ' 元，机关初审已通过。', (int) $funding['id'], (int) $funding['applicant_member_id']);
+        }
         return $this->ok(['ok' => true]);
     }
 
@@ -134,6 +138,10 @@ final class FundingController extends Controller
         $this->transition($funding, [
             'status' => $approve ? 'CommitteeApproved' : 'Rejected', 'committee_opinion' => $opinion,
         ], $approve ? '工委会审议通过' : '工委会驳回', $opinion);
+        if ($approve) {
+            $this->notifyRoles(['BUREAU_STAFF', 'VICE_FOUNDER', 'FOUNDER'], '资金申请待工作局核准：' . $funding['purpose'],
+                '编号 ' . $funding['code'] . '，金额 ' . $funding['amount'] . ' 元，工委会审议已通过。', (int) $funding['id'], (int) $funding['applicant_member_id']);
+        }
         return $this->ok(['ok' => true]);
     }
 
@@ -147,6 +155,10 @@ final class FundingController extends Controller
         $this->transition($funding, [
             'status' => $approve ? 'Approved' : 'Rejected', 'bureau_opinion' => $opinion,
         ], $approve ? '工作局核准' : '工作局不予核准', $opinion);
+        if ($approve) {
+            $this->notifyRoles(['BUREAU_STAFF', 'VICE_FOUNDER', 'FOUNDER'], '资金申请已核准待拨付：' . $funding['purpose'],
+                '编号 ' . $funding['code'] . '，金额 ' . $funding['amount'] . ' 元，请登记拨付。', (int) $funding['id'], (int) $funding['applicant_member_id']);
+        }
         return $this->ok(['ok' => true]);
     }
 
@@ -218,6 +230,31 @@ final class FundingController extends Controller
     private function central(int $memberId): bool
     {
         return $this->bureauHandler($memberId) || in_array('COMMITTEE_MEMBER', Auth::roleCodes($memberId), true);
+    }
+
+    /**
+     * 通知指定职务的在任会员（仅统计在册会员、启用机关与未撤销未到期任职），并排除申请人本人。
+     */
+    private function notifyRoles(array $roleCodes, string $title, string $content, int $fundingId, int $excludeMemberId = 0): void
+    {
+        if (!$roleCodes) return;
+        $now = Support::now();
+        $slots = implode(',', array_fill(0, count($roleCodes), '?'));
+        $holders = Db::all(
+            "SELECT DISTINCT a.member_id FROM appointments a
+             JOIN roles r ON r.id = a.role_id
+             JOIN members m ON m.id = a.member_id AND m.status = 'Active'
+             JOIN org_units u ON u.id = a.org_unit_id AND u.is_active = 1
+             WHERE r.code IN ({$slots}) AND a.revoked_at IS NULL
+               AND (a.start_at IS NULL OR a.start_at <= ?)
+               AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?)",
+            [...$roleCodes, $now, $now]
+        );
+        foreach ($holders as $holder) {
+            $memberId = (int) $holder['member_id'];
+            if ($memberId === $excludeMemberId) continue;
+            $this->app->notify($memberId, $title, $content, 'Funding', 'funding', $fundingId);
+        }
     }
 
     private function transition(array $funding, array $data, string $title, string $detail): void
