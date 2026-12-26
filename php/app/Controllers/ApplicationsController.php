@@ -70,7 +70,20 @@ final class ApplicationsController extends Controller
         if (!$isAdmin && (int) $application['applicant_member_id'] !== (int) $member['id']) {
             throw new ForbiddenException('只能查看本人的入会申请。');
         }
-        $applicant = $this->find('members', (int) $application['applicant_member_id'], '申请人不存。');
+        $applicantRow = $this->find('members', (int) $application['applicant_member_id'], '申请人不存在。');
+        // 仅返回申请人的必要联系信息，绝不把口令散列、TOTP 密钥等敏感字段带出接口。
+        $applicant = [
+            'id' => (int) $applicantRow['id'],
+            'handle' => $applicantRow['handle'],
+            'nickname' => $applicantRow['nickname'],
+            'display_name' => $applicantRow['display_name'],
+            'email' => $applicantRow['email'],
+            'contact' => $applicantRow['contact'],
+            'status' => $applicantRow['status'],
+            'category' => $applicantRow['category'],
+            'org_unit_id' => $applicantRow['org_unit_id'],
+            'joined_at' => $applicantRow['joined_at'],
+        ];
         $target = $application['target_org_unit_id'] ? Db::one('SELECT id, name FROM org_units WHERE id = ?', [$application['target_org_unit_id']]) : null;
         $steps = Db::all(
             'SELECT s.*, o.name AS org_unit, m.display_name AS decided_by
@@ -79,12 +92,16 @@ final class ApplicationsController extends Controller
             [$application['id']]
         );
         $myStep = null;
-        if (Auth::isFounder((int) $member['id'])) {
-            foreach ($steps as $step) if ($step['decision'] === 'Pending') { $myStep = $step; break; }
-        } else {
-            $managed = Auth::managedOrgUnitIds((int) $member['id']);
-            foreach ($steps as $step) {
-                if ($step['decision'] === 'Pending' && in_array((int) $step['org_unit_id'], $managed, true)) { $myStep = $step; break; }
+        // 只能处理当前最前一序；若最前一序不在本人管辖范围，不得越过它直接批后一序。
+        $firstPending = Db::one(
+            "SELECT * FROM approval_steps WHERE application_id = ? AND decision = 'Pending' ORDER BY \"order\", id LIMIT 1",
+            [$application['id']]
+        );
+        if ($firstPending) {
+            if (Auth::isFounder((int) $member['id'])) {
+                $myStep = $firstPending;
+            } elseif (in_array((int) $firstPending['org_unit_id'], Auth::managedOrgUnitIds((int) $member['id']), true)) {
+                $myStep = $firstPending;
             }
         }
         $application['applicant'] = $applicant;
@@ -106,11 +123,33 @@ final class ApplicationsController extends Controller
         if ((int) $step['application_id'] !== (int) $application['id'] || $step['decision'] !== 'Pending') {
             throw new DomainException('该审批环节已处理或不属于此申请。');
         }
+        // 逐级审批：前面的任一环节尚未通过时，后面的环节不得越级批准或驳回。
+        $blocked = (int) Db::val(
+            "SELECT COUNT(*) FROM approval_steps WHERE application_id = ? AND \"order\" < ? AND decision != 'Approved'",
+            [$application['id'], (int) $step['order']]
+        );
+        if ($blocked > 0) throw new DomainException('前一序尚未通过，不得越级审批。');
+        $applicantStatus = (string) Db::val('SELECT status FROM members WHERE id = ?', [$application['applicant_member_id']]);
+        if ($applicantStatus !== 'Pending') throw new DomainException('申请人已不处于待审批状态，不能继续审批。');
         if (!Auth::isFounder((int) $member['id']) && !Auth::canManage((int) $member['id'], (int) $step['org_unit_id'])) {
             throw new ForbiddenException('该环节不属于您的管辖范围。');
         }
         $approve = Support::bool($this->app->request->input('approve', false));
         $remark = Support::str($this->app->request->input('remark'));
+        $remaining = (int) Db::val(
+            "SELECT COUNT(*) FROM approval_steps WHERE application_id = ? AND decision = 'Pending' AND id != ?",
+            [$application['id'], $step['id']]
+        );
+        $approvedOrgId = null;
+        if ($approve && $remaining === 0 && $application['category'] === 'Institutional') {
+            // 最终批准时再次核验意向机关：审批期间机关可能已停用或被改为不可经入会直接进入的机构。
+            $targetId = (int) ($application['target_org_unit_id'] ?? 0);
+            $target = $targetId > 0 ? Db::one('SELECT * FROM org_units WHERE id = ? AND is_active = 1', [$targetId]) : null;
+            if (!$target || !\Shuheng\OrgRules::acceptsMembership($target)) {
+                throw new DomainException('意向机关不存在、已停用，或属于大会、常委会、审计席、中央工作局等不可由入会直接进入的机构。');
+            }
+            $approvedOrgId = $targetId;
+        }
         $now = Support::now();
         Db::begin();
         try {
@@ -125,21 +164,38 @@ final class ApplicationsController extends Controller
                 Db::update('members', ['status' => 'Deleted', 'deleted_at' => $now], 'id = ?', [$application['applicant_member_id']]);
                 $this->app->notify((int) $application['applicant_member_id'], '入会申请未获通过', $remark ?: '申请未获通过。', 'Approval', 'membership_application', (int) $application['id']);
             } else {
-                $next = Db::one("SELECT * FROM approval_steps WHERE application_id = ? AND decision = 'Pending' ORDER BY \"order\", id LIMIT 1", [$application['id']]);
+                $next = $remaining > 0 ? Db::one(
+                        "SELECT * FROM approval_steps WHERE application_id = ? AND decision = 'Pending' AND id != ? ORDER BY \"order\", id LIMIT 1",
+                        [$application['id'], $step['id']]
+                    ) : null;
                 if ($next) {
+                    // 通知下一环节的管辖机关管理员前往审批，而不是只告知申请人。
+                    $this->app->notifyOrgAdmins(
+                        (int) $next['org_unit_id'],
+                        '新的入会申请待审批',
+                        '有一份入会申请已通过当前环节，请予审批。',
+                        'Approval',
+                        'membership_application',
+                        (int) $application['id']
+                    );
                     $this->app->notify((int) $application['applicant_member_id'], '入会申请已进入下一环节', '您的申请已通过当前环节，正在继续审批。', 'Approval', 'membership_application', (int) $application['id']);
                 } else {
                     Db::update('membership_applications', [
                         'status' => 'Approved', 'decision_note' => $remark, 'decided_at' => $now,
                     ], 'id = ?', [$application['id']]);
-                    Db::update('members', ['status' => 'Active', 'joined_at' => $now], 'id = ?', [$application['applicant_member_id']]);
-                    if ($application['category'] === 'Institutional' && $application['target_org_unit_id']) {
-                        Db::update('members', ['org_unit_id' => (int) $application['target_org_unit_id']], 'id = ?', [$application['applicant_member_id']]);
+                    // 最终通过时以申请类别为准同步会员类别、机关归属与入会时间；普通会员和护航人员不落任何机关。
+                    Db::update('members', [
+                        'status' => 'Active',
+                        'category' => $application['category'],
+                        'joined_at' => $now,
+                        'org_unit_id' => $approvedOrgId,
+                    ], 'id = ?', [$application['applicant_member_id']]);
+                    if ($approvedOrgId !== null) {
                         $role = Db::one("SELECT * FROM roles WHERE code = 'MEMBER'");
                         if ($role) {
                             Db::insert('appointments', [
                                 'member_id' => $application['applicant_member_id'], 'role_id' => $role['id'],
-                                'org_unit_id' => (int) $application['target_org_unit_id'], 'appointed_by_member_id' => $member['id'],
+                                'org_unit_id' => $approvedOrgId, 'appointed_by_member_id' => $member['id'],
                                 'start_at' => $now, 'end_at' => null, 'term_no' => 1, 'revoked_at' => null,
                                 'note' => '入会审批通过', 'created_at' => $now,
                             ]);
