@@ -15,7 +15,7 @@ using Shuheng.Infrastructure.Platform;
 namespace Shuheng.Api.Controllers;
 
 public sealed record MeetingCreateRequest(string Title, string? Description, int OrgUnitId,
-    DateTime ScheduledAt, string? Agenda);
+    DateTime ScheduledAt, string? Agenda, IReadOnlyList<int>? ParticipantIds = null);
 
 public sealed record MeetingCreateMessage(string Content);
 public sealed record MeetingMinutesRequest(string Minutes);
@@ -142,12 +142,36 @@ public sealed class MeetingsController(
         };
         meeting.Participants.Add(new MeetingParticipant { MemberId = member.Id, IsHost = true });
 
+        // 受邀会员可来自本机关之外：登记为尚未签到（LeftAt 有值），因此能查看详情并签到，
+        // 但未签到前不会出现在在场名单、也不能发言。仅接受在册会员并去重。
+        var invitedIds = (request.ParticipantIds ?? [])
+            .Where(id => id > 0 && id != member.Id).Distinct().ToList();
+        var invitedMembers = invitedIds.Count == 0
+            ? new List<Member>()
+            : await db.Members.AsNoTracking()
+                .Where(m => invitedIds.Contains(m.Id) && m.Status == MemberStatus.Active)
+                .ToListAsync(ct);
+        var invitedAt = DateTime.UtcNow;
+        foreach (var invited in invitedMembers)
+        {
+            meeting.Participants.Add(new MeetingParticipant
+            {
+                MemberId = invited.Id, IsHost = false, JoinedAt = invitedAt, LeftAt = invitedAt
+            });
+        }
+
         db.Meetings.Add(meeting);
         await db.SaveChangesAsync(ct);
 
         await notifier.NotifyOrgUnitAdminsAsync(request.OrgUnitId, "会议通知",
             $"{request.ScheduledAt:yyyy-MM-dd HH:mm} 召开「{meeting.Title}」。", NotificationType.Meeting,
             "meeting", meeting.Id, ct);
+        foreach (var invited in invitedMembers)
+        {
+            await notifier.SendAsync(invited.Id, "会议邀请：" + meeting.Title,
+                $"时间：{meeting.ScheduledAt:yyyy-MM-dd HH:mm}；召集人：{member.DisplayName}。",
+                NotificationType.Meeting, "meeting", meeting.Id, ct);
+        }
 
         await audit.WriteAsync(member.Id, "召集会议", "meeting", meeting.Title, ClientIp, ClientAgent, ct);
         return Ok(new { meeting.Id });
