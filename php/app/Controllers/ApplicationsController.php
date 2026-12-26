@@ -153,15 +153,17 @@ final class ApplicationsController extends Controller
         $now = Support::now();
         Db::begin();
         try {
-            Db::update('approval_steps', [
+            $changed = Db::update('approval_steps', [
                 'decision' => $approve ? 'Approved' : 'Rejected', 'decided_by_member_id' => $member['id'],
                 'remark' => $remark, 'decided_at' => $now,
-            ], 'id = ?', [$step['id']]);
+            ], "id = ? AND decision = 'Pending'", [$step['id']]);
+            if ($changed !== 1) throw new DomainException('该审批环节已被他人处理，请刷新后重试。');
             if (!$approve) {
                 Db::update('membership_applications', [
                     'status' => 'Rejected', 'decision_note' => $remark, 'decided_at' => $now,
                 ], 'id = ?', [$application['id']]);
-                Db::update('members', ['status' => 'Deleted', 'deleted_at' => $now], 'id = ?', [$application['applicant_member_id']]);
+                // 驳回只终止申请，不注销申请人账号：申请人仍可登录查看驳回理由与状态，
+                // 但待审批账号继续受访问边界限制，不能读取会内资料。
                 $this->app->notify((int) $application['applicant_member_id'], '入会申请未获通过', $remark ?: '申请未获通过。', 'Approval', 'membership_application', (int) $application['id']);
             } else {
                 $next = $remaining > 0 ? Db::one(
@@ -221,7 +223,7 @@ final class ApplicationsController extends Controller
         if ($application['status'] !== 'Pending') throw new DomainException('只有审批中的申请可以撤回。');
         $now = Support::now();
         Db::update('membership_applications', ['status' => 'Cancelled', 'decided_at' => $now], 'id = ?', [$application['id']]);
-        Db::update('members', ['status' => 'Deleted', 'deleted_at' => $now], 'id = ?', [$application['applicant_member_id']]);
+        // 撤回申请只取消本次申请，保留待审账号供申请人登录查看记录，避免误删账号导致无法再次联系。
         $this->app->audit('撤回入会申请', 'application', "申请 #{$application['id']}");
         return $this->ok(['ok' => true]);
     }
