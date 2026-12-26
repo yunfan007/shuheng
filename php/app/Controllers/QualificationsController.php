@@ -97,8 +97,13 @@ final class QualificationsController extends Controller
         $actor = $this->app->requireAdmin();
         $qualification = $this->find('qualifications', (int) $id, '资质申请不存在。');
         if ($qualification['status'] !== 'Approved' || $qualification['level'] !== 'Large') throw new DomainException('只有已通过的大单资质需要押金。');
-        if ($qualification['deposit_status'] === '已缴') throw new DomainException('押金已确认。');
+        if ($qualification['deposit_status'] !== '未缴') throw new DomainException($qualification['deposit_status'] === '已缴' ? '押金已确认。' : '该资质当前不处于待缴押金状态。');
+        // 审核与押金确认岗位分离：同一管理员不得既批准资质又确认其押金，防止“自审自收”。
+        if ((int) $qualification['reviewer_id'] === (int) $actor['id']) {
+            throw new DomainException('押金确认须由另一名管理员办理，审核人不得同时确认本人审核的资质押金。');
+        }
         Db::update('qualifications', ['deposit_status' => '已缴'], 'id = ?', [$qualification['id']]);
+        $this->app->notify((int) $qualification['member_id'], '资质押金已确认', '您的大单接单资质押金已确认到账，现在可以承接大单任务。', 'Qualification', 'qualification', (int) $qualification['id']);
         $this->app->audit('确认资质押金', 'qualification', '会员 ' . $qualification['member_id'], (int) $actor['id']);
         return $this->ok(['ok' => true]);
     }
@@ -109,7 +114,8 @@ final class QualificationsController extends Controller
         $qualification = $this->find('qualifications', (int) $id, '资质申请不存在。');
         if ((int) $qualification['member_id'] !== (int) $member['id']) throw new \Shuheng\ForbiddenException('只能撤回本人的申请。');
         if ($qualification['status'] !== 'Pending') throw new DomainException('只有待审核申请可以撤回。');
-        Db::delete('qualifications', 'id = ?', [$qualification['id']]);
+        // 保留撤回记录而不是物理删除，便于管理员查看历史申请与审计追溯；会员可重新提交新申请。
+        Db::update('qualifications', ['status' => 'Withdrawn', 'reviewed_at' => Support::now(), 'review_note' => '申请人撤回'], 'id = ?', [$qualification['id']]);
         $this->app->audit('撤回资质申请', 'member', (string) $qualification['level'], (int) $member['id']);
         return $this->ok(['ok' => true]);
     }
