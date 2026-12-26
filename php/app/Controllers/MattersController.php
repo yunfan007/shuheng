@@ -242,8 +242,7 @@ final class MattersController extends Controller
         }
         if ($steps) {
             Db::update('matters', ['current_step' => 1], 'id = ?', [$matterId]);
-            $first = $steps[0];
-            if ($first['org_unit_id']) $this->app->notifyOrgAdmins((int) $first['org_unit_id'], '新事项待审批：' . $title, $code, 'Approval', 'matter', $matterId);
+            $this->notifyStep($steps[0], '新事项待审批：' . $title, $code, $matterId, (int) $member['id']);
         } else {
             Db::update('matters', ['status' => 'Approved'], 'id = ?', [$matterId]);
         }
@@ -281,6 +280,11 @@ final class MattersController extends Controller
                     Db::update('matters', ['status' => 'Approved'], 'id = ?', [$matter['id']]);
                 }
                 $this->event($matter['id'], 'approved', $remark ?: '审批通过', (int) $member['id']);
+                if ($next) {
+                    // 审批进入下一环节时通知下一机关管理员或对应职务持有人，避免流程停在无人知晓的环节。
+                    $this->notifyStep($next, '待审批：' . $matter['title'],
+                        $matter['code'] . ' 已呈至下一环节，请审批。', (int) $matter['id'], (int) $matter['applicant_id']);
+                }
             }
             $this->app->notify((int) $matter['applicant_id'], '事项审批进展：' . $matter['title'], $approve ? '审批通过。' : '审批驳回：' . $remark, 'Approval', 'matter', (int) $matter['id']);
             $this->app->audit($approve ? '批准事项' : '驳回事项', 'matter', $matter['code']);
@@ -415,6 +419,10 @@ final class MattersController extends Controller
         if ($content === '') throw new DomainException('留言不能为空。');
         if (mb_strlen($content) > 1000) throw new DomainException('留言不得超过 1000 字。');
         $this->event($matter['id'], 'comment', $content, (int) $member['id']);
+        if (!empty($matter['org_unit_id'])) {
+            $this->app->notifyOrgAdmins((int) $matter['org_unit_id'], '事项留言：' . $matter['title'],
+                $member['display_name'] . '：' . $content, 'System', 'matter', (int) $matter['id']);
+        }
         return $this->ok(['ok' => true]);
     }
 
@@ -614,6 +622,37 @@ final class MattersController extends Controller
         // 有审批链的事项必须逐环批完；即办事项在受理时已被置为 Approved。
         if ($matter['status'] !== 'Approved') return false;
         return Auth::isAdmin((int) $member['id']) || Auth::canManage((int) $member['id'], (int) $matter['org_unit_id']);
+    }
+
+    /**
+     * 按环节类型通知待办：指定职务的环节通知该职务在任会员，其余环节通知承办机关管理员。
+     * 排除申请人本人，避免自己收到自己的审批待办。
+     */
+    private function notifyStep(array $step, string $title, string $content, int $matterId, int $excludeMemberId = 0): void
+    {
+        if (!empty($step['role_code'])) {
+            $role = Db::one('SELECT id FROM roles WHERE code = ?', [$step['role_code']]);
+            if (!$role) return;
+            $now = Support::now();
+            $holders = Db::all(
+                "SELECT DISTINCT a.member_id FROM appointments a
+                 JOIN members m ON m.id = a.member_id AND m.status = 'Active'
+                 JOIN org_units u ON u.id = a.org_unit_id AND u.is_active = 1
+                 WHERE a.role_id = ? AND a.revoked_at IS NULL
+                   AND (a.start_at IS NULL OR a.start_at <= ?)
+                   AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?)",
+                [$role['id'], $now, $now]
+            );
+            foreach ($holders as $holder) {
+                $holderId = (int) $holder['member_id'];
+                if ($holderId === $excludeMemberId) continue;
+                $this->app->notify($holderId, $title, $content, 'Approval', 'matter', $matterId);
+            }
+            return;
+        }
+        if (!empty($step['org_unit_id'])) {
+            $this->app->notifyOrgAdmins((int) $step['org_unit_id'], $title, $content, 'Approval', 'matter', $matterId);
+        }
     }
 
     private function event(int $matterId, string $action, string $detail, int $memberId): void
