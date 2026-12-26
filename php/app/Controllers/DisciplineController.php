@@ -208,6 +208,11 @@ final class DisciplineController extends Controller
                 'decision' => $decision, 'decided_at' => Support::now(),
             ], 'id = ?', [$appeal['id']]);
             if ($accept) {
+                // 原处分经申诉撤销后，针对本案的除名表决失去依据，必须一并终止，避免事后再被除名。
+                Db::update('votes', [
+                    'status' => 'Cancelled', 'closed_at' => Support::now(),
+                    'result_summary' => '原处分经申诉撤销，除名表决终止。',
+                ], "related_type = 'discipline' AND related_id = ? AND status = 'Active'", [$case['id']]);
                 Db::update('discipline_cases', ['status' => 'Closed', 'sanction_type' => 'None', 'decision' => $decision ?: '原处分撤销'], 'id = ?', [$case['id']]);
                 $subject = Db::one('SELECT status FROM members WHERE id = ?', [$case['subject_member_id']]);
                 if ($subject && in_array($subject['status'], ['Suspended', 'Banned', 'Expelled'], true)) {

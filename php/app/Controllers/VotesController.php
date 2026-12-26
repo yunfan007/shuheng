@@ -173,7 +173,18 @@ final class VotesController extends Controller
         }
         if ($vote['related_type'] === 'discipline' && $vote['related_id']) {
             $case = Db::one('SELECT * FROM discipline_cases WHERE id = ?', [$vote['related_id']]);
-            if ($case && $case['status'] === 'Decided') Db::update('members', ['status' => 'Active'], 'id = ?', [$case['subject_member_id']]);
+            if ($case && $case['status'] === 'Decided') {
+                // 仅当被诉人正处于“除名表决待决”的临时封禁状态时才恢复在册，
+                // 避免误把因其他案件停权或除名的会员一并激活。
+                $subjectStatus = (string) Db::val('SELECT status FROM members WHERE id = ?', [$case['subject_member_id']]);
+                if ($subjectStatus === 'Banned') {
+                    Db::update('members', ['status' => 'Active'], 'id = ?', [$case['subject_member_id']]);
+                }
+                Db::update('discipline_cases', [
+                    'status' => 'Closed', 'sanction_type' => 'None',
+                    'decision' => trim((string) $case['decision'] . '；除名表决已撤销，处分不执行'),
+                ], 'id = ?', [$case['id']]);
+            }
         }
         $this->app->audit('撤销表决', 'vote', $vote['title']);
         return $this->ok(['ok' => true]);
@@ -215,10 +226,18 @@ final class VotesController extends Controller
             // 除名表决：通过才正式除名；未通过则恢复在册，案件保持已决定但处分不执行。
             $case = Db::one('SELECT * FROM discipline_cases WHERE id = ?', [$vote['related_id']]);
             if ($case && $result['passed']) {
+                $now = Support::now();
                 Db::update('members', ['status' => 'Expelled'], 'id = ?', [$case['subject_member_id']]);
+                // 正式除名后同步终止全部在任职务，避免已除名者仍占用机关席位。
+                Db::update('appointments', ['revoked_at' => $now, 'end_at' => $now],
+                    'member_id = ? AND revoked_at IS NULL', [$case['subject_member_id']]);
                 Db::update('discipline_cases', ['sanction_type' => 'Expulsion', 'decision' => trim($case['decision'] . '；全员表决通过，正式除名'), 'status' => 'Closed'], 'id = ?', [$case['id']]);
             } elseif ($case) {
-                Db::update('members', ['status' => 'Active'], 'id = ?', [$case['subject_member_id']]);
+                $subjectStatus = (string) Db::val('SELECT status FROM members WHERE id = ?', [$case['subject_member_id']]);
+                // 只解除本案造成的临时封禁，不覆盖其他纪律案件或程序形成的停权、除名状态。
+                if ($subjectStatus === 'Banned') {
+                    Db::update('members', ['status' => 'Active'], 'id = ?', [$case['subject_member_id']]);
+                }
                 Db::update('discipline_cases', ['decision' => trim($case['decision'] . '；除名表决未通过，恢复在册'), 'status' => 'Closed'], 'id = ?', [$case['id']]);
             }
         }
