@@ -54,7 +54,7 @@ onMounted(load)
 const priorityLabels = { Low: '低', Normal: '一般', High: '高', Urgent: '紧急' }
 const overdue = computed(() => {
   if (!ticket.value?.deadline) return false
-  if (['Resolved', 'Closed', 'Expired'].includes(ticket.value.status)) return false
+  if (['Resolved', 'Closed', 'Expired', 'Rejected', 'Withdrawn'].includes(ticket.value.status)) return false
   return new Date(ticket.value.deadline) < new Date()
 })
 </script>
