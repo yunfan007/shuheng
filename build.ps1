@@ -191,6 +191,10 @@ function Resolve-OutputDirectory {
     return [System.IO.Path]::GetFullPath((Join-Path $Root $OutputDir))
 }
 
+# 禁用 MSBuild 常驻节点与编译服务器复用，避免节点被回收时偶发 MSB4166 导致整次构建失败。
+$env:MSBUILDDISABLENODEREUSE = '1'
+$env:DOTNET_CLI_USE_MSBUILD_SERVER = '0'
+
 $Version = Get-ProjectVersion
 $ReleaseDir = Resolve-OutputDirectory
 $BuildRoot = Join-Path $ReleaseDir '.build'
@@ -652,7 +656,7 @@ function Invoke-AspnetBuild {
     Invoke-AspnetPrepare
 
     Write-Step "编译 ASP.NET 解决方案"
-    $buildArgs = @('build', $AspnetSln, '-c', $Configuration, '--nologo', '--no-restore')
+    $buildArgs = @('build', $AspnetSln, '-c', $Configuration, '-m:1', '--nologo', '--no-restore')
     Invoke-External -FilePath 'dotnet' -Arguments $buildArgs `
         -WorkingDirectory $Root -Description 'ASP.NET 编译'
     Write-Ok "ASP.NET 编译完成"
@@ -797,6 +801,7 @@ function Invoke-PackageBuild {
     $publishArgs = @(
         'publish', $AspnetApiProject,
         '-c', $Configuration,
+        '-m:1',
         '-r', 'win-x64',
         '--self-contained', $selfContainedValue,
         '-p:PublishSingleFile=false',
