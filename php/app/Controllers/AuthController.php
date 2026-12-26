@@ -65,12 +65,15 @@ final class AuthController extends Controller
     {
         if (!$this->app->member) return $this->ok(['authenticated' => false]);
         $member = $this->app->member;
+        $now = Support::now();
         $roles = Db::all(
             'SELECT a.id, r.code AS role, r.name AS role_name, o.name AS org_unit, a.org_unit_id, a.start_at, a.end_at
              FROM appointments a JOIN roles r ON r.id = a.role_id LEFT JOIN org_units o ON o.id = a.org_unit_id
-             WHERE a.member_id = ? AND a.revoked_at IS NULL AND (a.end_at IS NULL OR a.end_at = \'\' OR a.end_at > ?)
+             WHERE a.member_id = ? AND a.revoked_at IS NULL
+               AND (a.start_at IS NULL OR a.start_at <= ?)
+               AND (a.end_at IS NULL OR a.end_at = \'\' OR a.end_at > ?)
              ORDER BY r.rank DESC',
-            [$member['id'], Support::now()]
+            [$member['id'], $now, $now]
         );
         $isAdmin = Auth::isAdmin((int) $member['id']);
         $isFounder = Auth::isFounder((int) $member['id']);
@@ -129,24 +132,27 @@ final class AuthController extends Controller
         if (!$committee) throw new DomainException('中央工作委员会尚未设立，暂不能受理入会申请。');
 
         $now = Support::now();
-        $memberId = Db::insert('members', [
-            'handle' => $handle, 'nickname' => Support::str($this->app->request->input('nickname'), $handle),
-            'display_name' => Support::str($this->app->request->input('displayName'), $handle), 'email' => $email,
-            'password_hash' => Support::hashPassword($password), 'category' => $category, 'status' => 'Pending',
-            'contact' => Support::str($this->app->request->input('contact'), $email), 'joined_at' => $now,
-            'force_password_change' => 0, 'totp_enabled' => 0, 'created_at' => $now,
-        ]);
-        $applicationId = Db::insert('membership_applications', [
-            'applicant_member_id' => $memberId, 'category' => $category, 'target_org_unit_id' => $target ? (int) $target['id'] : null,
-            'motto' => Support::str($this->app->request->input('motto')), 'intents' => '',
-            'referrer' => Support::str($this->app->request->input('referrer')), 'source' => Support::str($this->app->request->input('source'), '平台'),
-            'has_been_expelled' => $hasExpelled ? 1 : 0, 'expelled_detail' => $expelledDetail,
-            'identity_verified' => 0, 'status' => 'Pending', 'created_at' => $now,
-        ]);
-        Db::insert('approval_steps', [
-            'application_id' => $applicationId, 'org_unit_id' => (int) $committee['id'], 'order' => 1,
-            'decision' => 'Pending', 'created_at' => $now,
-        ]);
+        [$memberId, $applicationId] = Db::transaction(function () use ($handle, $email, $password, $category, $target, $committee, $now, $hasExpelled, $expelledDetail) {
+            $memberId = Db::insert('members', [
+                'handle' => $handle, 'nickname' => Support::str($this->app->request->input('nickname'), $handle),
+                'display_name' => Support::str($this->app->request->input('displayName'), $handle), 'email' => $email,
+                'password_hash' => Support::hashPassword($password), 'category' => $category, 'status' => 'Pending',
+                'contact' => Support::str($this->app->request->input('contact'), $email), 'joined_at' => $now,
+                'force_password_change' => 0, 'totp_enabled' => 0, 'created_at' => $now,
+            ]);
+            $applicationId = Db::insert('membership_applications', [
+                'applicant_member_id' => $memberId, 'category' => $category, 'target_org_unit_id' => $target ? (int) $target['id'] : null,
+                'motto' => Support::str($this->app->request->input('motto')), 'intents' => '',
+                'referrer' => Support::str($this->app->request->input('referrer')), 'source' => Support::str($this->app->request->input('source'), '平台'),
+                'has_been_expelled' => $hasExpelled ? 1 : 0, 'expelled_detail' => $expelledDetail,
+                'identity_verified' => 0, 'status' => 'Pending', 'created_at' => $now,
+            ]);
+            Db::insert('approval_steps', [
+                'application_id' => $applicationId, 'org_unit_id' => (int) $committee['id'], 'order' => 1,
+                'decision' => 'Pending', 'created_at' => $now,
+            ]);
+            return [$memberId, $applicationId];
+        });
         $message = $handle . '（' . $handle . '）申请入会；类别：' . Labels::of($category)
             . ($target ? '，拟任职' . $target['name'] . '。' : '，不加入机关。');
         $this->app->notifyOrgAdmins((int) $committee['id'], '新的入会申请', $message, 'Approval', 'membership_application', $applicationId);
