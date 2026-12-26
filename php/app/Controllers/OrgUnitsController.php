@@ -117,6 +117,7 @@ final class OrgUnitsController extends Controller
         $parent = null;
         if ($parentId) {
             $parent = $this->requireOrg($parentId);
+            if (empty($parent['is_active'])) throw new DomainException('上级机关不存在或已停用。');
             if (in_array($parent['type'], ['Assembly', 'StandingCommittee', 'AuditBoard'], true)) {
                 throw new DomainException('大会、常委会、审计席不设下级机关。');
             }
@@ -147,33 +148,76 @@ final class OrgUnitsController extends Controller
         $this->app->requireAdmin();
         $unit = $this->requireOrg((int) $id);
         $data = $this->app->request->body;
-        $locked = OrgRules::isProtected($unit);
         $name = Support::str($data['name'] ?? $unit['name']);
         $code = strtoupper(Support::str($data['code'] ?? $unit['code']));
         $type = Support::str($data['type'] ?? $unit['type']);
-        $parentId = array_key_exists('parentId', $data) && $data['parentId'] ? (int) $data['parentId'] : null;
+        if ($name === '') throw new DomainException('机关名称不可为空。');
+        if (!preg_match('/^[A-Z0-9_\-]{2,40}$/', $code)) {
+            throw new DomainException('机关代码应为 2 至 40 位大写字母、数字、下划线或连字符。');
+        }
+        if (!in_array($type, self::TYPES, true)) throw new DomainException('机关类型无效。');
+        // 未提交 parentId 时保持原上级，避免局部更新把下属机关误移为顶级机关。
+        $parentId = array_key_exists('parentId', $data)
+            ? (!empty($data['parentId']) ? (int) $data['parentId'] : null)
+            : ($unit['parent_id'] ? (int) $unit['parent_id'] : null);
 
+        $governanceTypes = ['Assembly', 'StandingCommittee', 'AuditBoard'];
+        $isGovernance = static fn (string $t): bool => in_array($t, $governanceTypes, true);
+        // 纲要特设机构不得由普通机关改设，也不得互相转换；只能通过专门程序设立与变更。
+        if ($isGovernance($unit['type']) && $type !== $unit['type']) {
+            throw new DomainException('大会、常委会与审计席的机关性质不可改为其他类型。');
+        }
+        if (!$isGovernance($unit['type']) && $isGovernance($type)) {
+            throw new DomainException('不得把普通机关改为大会、常委会或审计席；此类机构应依纲要专设。');
+        }
+        if ($type === 'Bureau' && $unit['code'] !== 'BUREAU') {
+            throw new DomainException('中央工作局为纲要固定机构，不得把普通机关改为工作局。');
+        }
+        if ($unit['code'] === 'BUREAU' && $type !== 'Bureau') {
+            throw new DomainException('中央工作局为固定二席之最高行政机关，机关性质不可变更。');
+        }
+        if ($unit['code'] === 'BUREAU' && $parentId !== null) {
+            throw new DomainException('中央工作局为顶级机关，不隶属于任何上级。');
+        }
+        if (in_array($unit['code'], ['ASSEMBLY_STANDING', 'AUDIT_BOARD'], true) && $parentId !== null) {
+            throw new DomainException('常委会与审计席为独立选举机构，不隶属于行政上级。');
+        }
+        if ($unit['type'] === 'Assembly' && $parentId !== null) {
+            throw new DomainException('全体会员大会非常设，不隶属于任何机关。');
+        }
+
+        $locked = OrgRules::isProtected($unit);
         if ($locked) {
             if ($name !== $unit['name'] || $code !== $unit['code'] || $type !== $unit['type'] || $parentId !== ($unit['parent_id'] ? (int) $unit['parent_id'] : null)) {
                 throw new DomainException('议事、监督或固定核心机构的名称、代码、性质与上级不得变更。');
             }
         }
-        if (!in_array($type, self::TYPES, true)) throw new DomainException('机关类型无效。');
         if ($parentId === (int) $unit['id']) throw new DomainException('机关不能以自身为上级。');
+        $parent = null;
         if ($parentId) {
-            $this->requireOrg($parentId);
-            if (in_array($parentId, Auth::descendants((int) $unit['id']), true)) throw new DomainException('不能把本机关的下级设为上级，避免形成环。');
+            $parent = Db::one('SELECT * FROM org_units WHERE id = ?', [$parentId]);
+            if (!$parent || empty($parent['is_active'])) throw new DomainException('上级机关不存在或已停用。');
+            if ($isGovernance((string) $parent['type'])) {
+                throw new DomainException('大会、常委会与审计席不领导常设行政层级，不能作为上级机关。');
+            }
+            if (in_array($parentId, Auth::descendants((int) $unit['id']), true)) {
+                throw new DomainException('不能把本机关的下级设为上级，避免形成环。');
+            }
         }
         if (Db::exists('org_units', 'code = ? AND id != ?', [$code, $unit['id']])) throw new DomainException('机关代码已被其他机关使用。');
-        $level = 1;
-        if ($parentId) {
-            $level = (int) Db::val('SELECT level FROM org_units WHERE id = ?', [$parentId]) + 1;
-        }
+        $level = $parent ? (int) $parent['level'] + 1 : 1;
         Db::update('org_units', [
-            'name' => $name, 'short_name' => Support::str($data['shortName'] ?? $unit['short_name']),
-            'code' => $code, 'type' => $type, 'description' => Support::str($data['description'] ?? $unit['description']),
-            'parent_id' => $parentId, 'level' => $level, 'sort_order' => Support::int($data['sortOrder'] ?? $unit['sort_order']),
+            'name' => $name,
+            'short_name' => array_key_exists('shortName', $data)
+                ? (Support::str($data['shortName']) ?: $name)
+                : $unit['short_name'],
+            'code' => $code, 'type' => $type,
+            'description' => Support::str($data['description'] ?? $unit['description']),
+            'parent_id' => $parentId, 'level' => $level,
+            'sort_order' => Support::int($data['sortOrder'] ?? $unit['sort_order']),
         ], 'id = ?', [$unit['id']]);
+        // 迁址会改变整个子树的层级，必须递归刷新，否则下级节点的层级会永久错位。
+        $this->refreshChildLevels((int) $unit['id'], $level);
         $this->app->audit('修改机关', 'org', $name);
         return $this->ok(['ok' => true]);
     }
@@ -187,8 +231,31 @@ final class OrgUnitsController extends Controller
         if (Db::count('members', 'org_unit_id = ? AND status = \'Active\'', [$unit['id']]) > 0) {
             throw new DomainException('该机关仍有在册机构成员，请先调动或解除归属。');
         }
+        // 与 ASP.NET 一致：只要还有未撤销且未到期的在任职务，就不能停用机关。
+        $now = Support::now();
+        if (Db::exists(
+            'appointments',
+            'org_unit_id = ? AND revoked_at IS NULL AND (end_at IS NULL OR end_at = \'\' OR end_at > ?)',
+            [$unit['id'], $now]
+        )) {
+            throw new DomainException('仍有在任职务，须先依程序免职或完成改选，不能停用。');
+        }
         Db::update('org_units', ['is_active' => 0], 'id = ?', [$unit['id']]);
         $this->app->audit('停用机关', 'org', $unit['name']);
         return $this->ok(['ok' => true]);
+    }
+
+    /**
+     * 递归刷新指定机关所有下级的层级号，保证机关树迁址后 level 字段一致。
+     */
+    private function refreshChildLevels(int $parentId, int $parentLevel): void
+    {
+        $children = Db::all('SELECT id FROM org_units WHERE parent_id = ?', [$parentId]);
+        foreach ($children as $child) {
+            $childId = (int) $child['id'];
+            $childLevel = $parentLevel + 1;
+            Db::update('org_units', ['level' => $childLevel], 'id = ?', [$childId]);
+            $this->refreshChildLevels($childId, $childLevel);
+        }
     }
 }

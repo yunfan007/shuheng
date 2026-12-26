@@ -223,6 +223,7 @@ final class MembersController extends Controller
         if ($member['status'] !== 'Active') throw new DomainException('只有在册会员可获任命。');
         if ($member['category'] !== 'Institutional') throw new DomainException('普通会员与护航人员不加入机关，不能任命机关职务。');
         if (!$org) throw new DomainException('机关职务必须指定机关。');
+        if (empty($org['is_active'])) throw new DomainException('该机关已停用，不能新设职务。');
         if (!Auth::canManage((int) $admin['id'], $orgId)) {
             throw new DomainException('只能在本人管辖机关内任命职务。');
         }
