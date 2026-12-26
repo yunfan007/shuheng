@@ -29,14 +29,18 @@ final class OrgUnitsController extends Controller
         $now = Support::now();
         foreach ($rows as &$row) {
             $row['seats_filled'] = (int) Db::val(
-                "SELECT COUNT(*) FROM appointments WHERE org_unit_id = ? AND revoked_at IS NULL AND (end_at IS NULL OR end_at = '' OR end_at > ?)",
-                [$row['id'], $now]
+                "SELECT COUNT(*) FROM appointments WHERE org_unit_id = ? AND revoked_at IS NULL
+                   AND (start_at IS NULL OR start_at <= ?)
+                   AND (end_at IS NULL OR end_at = '' OR end_at > ?)",
+                [$row['id'], $now, $now]
             );
             $row['member_count'] = (int) Db::val("SELECT COUNT(*) FROM members WHERE org_unit_id = ? AND status = 'Active'", [$row['id']]);
             $row['admin_count'] = (int) Db::val(
                 "SELECT COUNT(DISTINCT a.member_id) FROM appointments a JOIN roles r ON r.id = a.role_id
-                 WHERE a.org_unit_id = ? AND a.revoked_at IS NULL AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?) AND r.is_administrative = 1",
-                [$row['id'], $now]
+                 WHERE a.org_unit_id = ? AND a.revoked_at IS NULL
+                   AND (a.start_at IS NULL OR a.start_at <= ?)
+                   AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?) AND r.is_administrative = 1",
+                [$row['id'], $now, $now]
             );
         }
         return $this->ok($rows);
@@ -83,9 +87,10 @@ final class OrgUnitsController extends Controller
              JOIN roles r ON r.id = a.role_id
              LEFT JOIN members m ON m.id = a.member_id
              WHERE a.org_unit_id = ? AND a.revoked_at IS NULL
+               AND (a.start_at IS NULL OR a.start_at <= ?)
                AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?)
              ORDER BY a.id",
-            [$unit['id'], $now]
+            [$unit['id'], $now, $now]
         );
 
         $unit['path'] = $path;
