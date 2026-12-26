@@ -77,7 +77,8 @@ final class LegalController extends Controller
         $this->app->requireMember();
         $doc = $this->find('legal_documents', (int) $id, '制度文书不存在。');
         $isAdmin = $this->app->member && \Shuheng\Auth::isAdmin((int) $this->app->member['id']);
-        if (!$isAdmin && !in_array($doc['status'], ['Published', 'Suspended'], true)) {
+        // 已废止文书仍可查阅，保留历史文本供检索与沿革对照，不能因状态变化导致条文接口与详情接口可见性不一致。
+        if (!$isAdmin && !in_array($doc['status'], ['Published', 'Suspended', 'Repealed'], true)) {
             throw new \Shuheng\ForbiddenException('该制度尚未公布。');
         }
 
@@ -124,9 +125,13 @@ final class LegalController extends Controller
         $docNumber = Support::str($data['docNumber'] ?? '');
         if ($docNumber === '') $docNumber = Sequence::next('DOC', (int) date('Y'));
         if (Db::exists('legal_documents', 'doc_number = ?', [$docNumber])) throw new DomainException('文号已存在。');
+        $issuingOrgId = !empty($data['issuingOrgUnitId']) ? (int) $data['issuingOrgUnitId'] : null;
+        if ($issuingOrgId !== null && !Db::exists('org_units', 'id = ? AND is_active = 1', [$issuingOrgId])) {
+            throw new DomainException('发布机关不存在或已停用。');
+        }
         $id = Db::insert('legal_documents', [
             'kind' => $kind, 'rank' => $rank, 'title' => $title, 'doc_number' => $docNumber,
-            'issuing_org_unit_id' => !empty($data['issuingOrgUnitId']) ? (int) $data['issuingOrgUnitId'] : null,
+            'issuing_org_unit_id' => $issuingOrgId,
             'basis' => Support::str($data['basis'] ?? ''), 'status' => 'Draft',
             'summary' => Support::str($data['summary'] ?? ''), 'body' => Support::str($data['body'] ?? ''),
             'file_path' => '', 'published_at' => null, 'effective_at' => $this->dateTime($data['effectiveAt'] ?? null),
@@ -200,22 +205,27 @@ final class LegalController extends Controller
         $items = $this->app->request->input('articles', []);
         if (!is_array($items)) $items = [$items];
         if (!$items) throw new DomainException('没有可录入的条文。');
-        $maxOrder = (int) Db::val('SELECT COALESCE(MAX(order_index),0) FROM legal_articles WHERE document_id = ?', [$doc['id']]);
-        foreach ($items as $item) {
-            if (!is_array($item)) continue;
-            $number = Support::int($item['articleNumber'] ?? 0);
-            if ($number <= 0) throw new DomainException('条号应为正整数。');
-            if (Db::exists('legal_articles', 'document_id = ? AND article_number = ?', [$doc['id'], $number])) {
-                throw new DomainException("第 {$number} 条已存在。");
+        // 批量录入必须整体成功或整体回滚：同一批内重复条号或后项校验失败时，不能留下半截制度。
+        Db::transaction(function () use ($doc, $items) {
+            $maxOrder = (int) Db::val('SELECT COALESCE(MAX(order_index),0) FROM legal_articles WHERE document_id = ?', [$doc['id']]);
+            $batchNumbers = [];
+            foreach ($items as $item) {
+                if (!is_array($item)) continue;
+                $number = Support::int($item['articleNumber'] ?? 0);
+                if ($number <= 0) throw new DomainException('条号应为正整数。');
+                if (isset($batchNumbers[$number]) || Db::exists('legal_articles', 'document_id = ? AND article_number = ?', [$doc['id'], $number])) {
+                    throw new DomainException("第 {$number} 条已存在。");
+                }
+                $batchNumbers[$number] = true;
+                $maxOrder++;
+                Db::insert('legal_articles', [
+                    'document_id' => $doc['id'], 'chapter' => Support::str($item['chapter'] ?? ''),
+                    'chapter_order' => Support::int($item['chapterOrder'] ?? 0), 'article_number' => $number,
+                    'heading' => Support::str($item['heading'] ?? ''), 'text' => Support::str($item['text'] ?? ''),
+                    'order_index' => $maxOrder, 'created_at' => Support::now(),
+                ]);
             }
-            $maxOrder++;
-            Db::insert('legal_articles', [
-                'document_id' => $doc['id'], 'chapter' => Support::str($item['chapter'] ?? ''),
-                'chapter_order' => Support::int($item['chapterOrder'] ?? 0), 'article_number' => $number,
-                'heading' => Support::str($item['heading'] ?? ''), 'text' => Support::str($item['text'] ?? ''),
-                'order_index' => $maxOrder, 'created_at' => Support::now(),
-            ]);
-        }
+        });
         $this->app->audit('录入制度条文', 'legal', $doc['title']);
         return $this->ok(['ok' => true]);
     }
@@ -225,7 +235,8 @@ final class LegalController extends Controller
         $this->app->requireAdmin();
         $doc = $this->find('legal_documents', (int) $id, '制度文书不存在。');
         if ($doc['status'] !== 'Draft') throw new DomainException('只有草拟中的制度可删改条文。');
-        Db::delete('legal_articles', 'id = ? AND document_id = ?', [(int) $articleId, $doc['id']]);
+        $deleted = Db::delete('legal_articles', 'id = ? AND document_id = ?', [(int) $articleId, $doc['id']]);
+        if ($deleted > 0) $this->app->audit('删除制度条文', 'legal', $doc['title'] . ' 条文 #' . $articleId);
         return $this->ok(['ok' => true]);
     }
 
