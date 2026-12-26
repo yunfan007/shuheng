@@ -48,15 +48,26 @@ final class MembersController extends Controller
              WHERE {$sqlWhere} ORDER BY m.id DESC LIMIT {$size} OFFSET {$offset}",
             $params
         );
+        // 一次性取回本页会员的在任职务，避免逐行查询造成 N+1 数据库往返。
+        $rolesByMember = [];
+        if ($rows) {
+            $ids = array_map('intval', array_column($rows, 'id'));
+            $marks = implode(',', array_fill(0, count($ids), '?'));
+            $roleRows = Db::all(
+                "SELECT a.member_id, r.name FROM appointments a JOIN roles r ON r.id = a.role_id
+                 WHERE a.member_id IN ({$marks}) AND a.revoked_at IS NULL
+                   AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?)",
+                array_merge($ids, [Support::now()])
+            );
+            foreach ($roleRows as $roleRow) {
+                $rolesByMember[(int) $roleRow['member_id']][] = $roleRow['name'];
+            }
+        }
         foreach ($rows as &$row) {
             $row['org_unit'] = $row['org_unit_name'];
             $row['category_label'] = Labels::of($row['category']);
             $row['status_label'] = Labels::of($row['status']);
-            $row['roles'] = array_column(Db::all(
-                "SELECT r.name FROM appointments a JOIN roles r ON r.id = a.role_id
-                 WHERE a.member_id = ? AND a.revoked_at IS NULL AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?)",
-                [$row['id'], Support::now()]
-            ), 'name');
+            $row['roles'] = $rolesByMember[(int) $row['id']] ?? [];
         }
         return $this->paged($rows, $total, $page, $size);
     }
