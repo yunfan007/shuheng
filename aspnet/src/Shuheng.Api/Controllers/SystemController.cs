@@ -263,7 +263,8 @@ public sealed class DashboardController(
             openTickets = await db.Tickets.CountAsync(t => t.Status != TicketStatus.Closed &&
                                                             t.Status != TicketStatus.Resolved &&
                                                             t.Status != TicketStatus.Rejected &&
-                                                            t.Status != TicketStatus.Expired, ct),
+                                                            t.Status != TicketStatus.Expired &&
+                                                            t.Status != TicketStatus.Withdrawn, ct),
             documents = await db.Documents.CountAsync(d => d.Status != DocumentStatus.Revoked, ct),
             pendingApplications = isAdmin
                 ? await db.MembershipApplications.CountAsync(a => a.Status == ApplicationStatus.Pending &&
@@ -388,7 +389,8 @@ public sealed class DashboardController(
             : db.Tickets.Where(t => t.SubmitterId == member.Id);
         var overdueTickets = await ticketScope.CountAsync(t => t.Deadline < DateTime.UtcNow &&
             t.Status != TicketStatus.Closed && t.Status != TicketStatus.Resolved &&
-            t.Status != TicketStatus.Expired, ct);
+            t.Status != TicketStatus.Expired && t.Status != TicketStatus.Rejected &&
+            t.Status != TicketStatus.Withdrawn, ct);
         var staleApplications = isAdmin
             ? await db.MembershipApplications.CountAsync(a =>
                 a.Status == ApplicationStatus.Pending && a.CreatedAt < DateTime.UtcNow.AddDays(-7) &&
