@@ -169,6 +169,9 @@ final class CertificationsController extends Controller
         $this->app->requireAdmin();
         $holder = $this->find('certification_holders', (int) $id, '证书记录不存在。');
         if ($holder['status'] !== 'Valid') throw new DomainException('只有有效证书可以暂停。');
+        if ($holder['expires_at'] !== '' && $holder['expires_at'] <= Support::now()) {
+            throw new DomainException('证书已过期，应办理换发而非暂停。');
+        }
         $reason = Support::str($this->app->request->input('reason'));
         if ($reason === '') throw new DomainException('请填写暂停理由。');
         Db::update('certification_holders', ['status' => 'Suspended', 'status_reason' => $reason], 'id = ?', [$holder['id']]);
