@@ -205,23 +205,27 @@ final class LegalController extends Controller
         $items = $this->app->request->input('articles', []);
         if (!is_array($items)) $items = [$items];
         if (!$items) throw new DomainException('没有可录入的条文。');
+        if (count($items) > 500) throw new DomainException('一次最多录入五百条。');
         // 批量录入必须整体成功或整体回滚：同一批内重复条号或后项校验失败时，不能留下半截制度。
         Db::transaction(function () use ($doc, $items) {
             $maxOrder = (int) Db::val('SELECT COALESCE(MAX(order_index),0) FROM legal_articles WHERE document_id = ?', [$doc['id']]);
             $batchNumbers = [];
             foreach ($items as $item) {
-                if (!is_array($item)) continue;
+                if (!is_array($item)) throw new DomainException('条文内容格式无效。');
                 $number = Support::int($item['articleNumber'] ?? 0);
                 if ($number <= 0) throw new DomainException('条号应为正整数。');
                 if (isset($batchNumbers[$number]) || Db::exists('legal_articles', 'document_id = ? AND article_number = ?', [$doc['id'], $number])) {
                     throw new DomainException("第 {$number} 条已存在。");
                 }
+                $heading = Support::str($item['heading'] ?? '');
+                $text = Support::str($item['text'] ?? '');
+                if ($heading === '' && $text === '') throw new DomainException("第 {$number} 条标题与正文不可同时为空。");
                 $batchNumbers[$number] = true;
                 $maxOrder++;
                 Db::insert('legal_articles', [
                     'document_id' => $doc['id'], 'chapter' => Support::str($item['chapter'] ?? ''),
                     'chapter_order' => Support::int($item['chapterOrder'] ?? 0), 'article_number' => $number,
-                    'heading' => Support::str($item['heading'] ?? ''), 'text' => Support::str($item['text'] ?? ''),
+                    'heading' => $heading, 'text' => $text,
                     'order_index' => $maxOrder, 'created_at' => Support::now(),
                 ]);
             }
