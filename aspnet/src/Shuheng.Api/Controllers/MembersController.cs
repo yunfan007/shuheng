@@ -40,10 +40,16 @@ public sealed class MembersController(
         [FromQuery] int? orgUnitId, [FromQuery] string? category, [FromQuery] int page = 1, [FromQuery] int pageSize = 20,
         CancellationToken ct = default)
     {
+        var viewer = await context.RequireMemberAsync(ct);
+        // 通讯录只向普通会员展示公开字段；邮箱、最近登录与两步验证状态仅管理员可见，
+        // 与 PHP 版保持一致，避免任何登录会员批量导出他人联系方式。
+        var isAdmin = await context.IsAdministrativeAsync(viewer.Id, ct);
         var query = db.Members.AsNoTracking().Include(m => m.OrgUnit).AsQueryable();
 
         if (!string.IsNullOrWhiteSpace(q))
-            query = query.Where(m => m.Handle.Contains(q) || m.DisplayName.Contains(q) || m.Email.Contains(q));
+            query = isAdmin
+                ? query.Where(m => m.Handle.Contains(q) || m.DisplayName.Contains(q) || m.Email.Contains(q))
+                : query.Where(m => m.Handle.Contains(q) || m.DisplayName.Contains(q));
 
         if (!string.IsNullOrWhiteSpace(status) && Enum.TryParse<MemberStatus>(status, true, out var parsed))
             query = query.Where(m => m.Status == parsed);
@@ -64,7 +70,7 @@ public sealed class MembersController(
                 m.Handle,
                 m.DisplayName,
                 m.Nickname,
-                m.Email,
+                Email = isAdmin ? m.Email : null,
                 m.Status,
                 statusLabel = Labels.Of(m.Status),
                 m.Category,
@@ -72,8 +78,8 @@ public sealed class MembersController(
                 orgUnit = m.OrgUnit != null ? m.OrgUnit.Name : null,
                 m.OrgUnitId,
                 m.JoinedAt,
-                m.LastLoginAt,
-                m.TotpEnabled
+                LastLoginAt = isAdmin ? m.LastLoginAt : null,
+                TotpEnabled = isAdmin && m.TotpEnabled
             })
             .ToListAsync(ct);
 
@@ -102,9 +108,13 @@ public sealed class MembersController(
     [HttpGet("{id:int}")]
     public async Task<IActionResult> Detail(int id, CancellationToken ct)
     {
+        var viewer = await context.RequireMemberAsync(ct);
         var member = await db.Members.AsNoTracking().Include(m => m.OrgUnit)
             .FirstOrDefaultAsync(m => m.Id == id, ct)
             ?? throw new KeyNotFoundException("会员不存在。");
+        // 会员详情同样区分公开资料与私密联系信息：只有本人或管理员可见邮箱、联系方式、
+        // 游戏账号、最近登录与两步验证状态，避免任意会员通过编号遍历读取他人隐私。
+        var canSeePrivate = viewer.Id == id || await context.IsAdministrativeAsync(viewer.Id, ct);
 
         var appointments = await db.Appointments.AsNoTracking()
             .Where(a => a.MemberId == id).Include(a => a.Role).Include(a => a.OrgUnit)
@@ -142,11 +152,11 @@ public sealed class MembersController(
             member.Handle,
             member.DisplayName,
             member.Nickname,
-            member.Email,
-            member.Contact,
-            member.BackupContact,
-            member.GameAccount,
-            member.GameId,
+            Email = canSeePrivate ? member.Email : null,
+            Contact = canSeePrivate ? member.Contact : null,
+            BackupContact = canSeePrivate ? member.BackupContact : null,
+            GameAccount = canSeePrivate ? member.GameAccount : null,
+            GameId = canSeePrivate ? member.GameId : null,
             member.Specialties,
             member.Status,
             statusLabel = Labels.Of(member.Status),
@@ -156,8 +166,8 @@ public sealed class MembersController(
             orgUnitCode = member.OrgUnit?.Code,
             member.OrgUnitId,
             member.JoinedAt,
-            member.LastLoginAt,
-            member.TotpEnabled,
+            LastLoginAt = canSeePrivate ? member.LastLoginAt : null,
+            TotpEnabled = canSeePrivate && member.TotpEnabled,
             isFounder,
             appointments,
             qualifications,
