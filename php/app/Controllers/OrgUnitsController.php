@@ -240,8 +240,10 @@ final class OrgUnitsController extends Controller
         $now = Support::now();
         if (Db::exists(
             'appointments',
-            'org_unit_id = ? AND revoked_at IS NULL AND (end_at IS NULL OR end_at = \'\' OR end_at > ?)',
-            [$unit['id'], $now]
+            'org_unit_id = ? AND revoked_at IS NULL
+               AND (start_at IS NULL OR start_at <= ?)
+               AND (end_at IS NULL OR end_at = \'\' OR end_at > ?)',
+            [$unit['id'], $now, $now]
         )) {
             throw new DomainException('仍有在任职务，须先依程序免职或完成改选，不能停用。');
         }

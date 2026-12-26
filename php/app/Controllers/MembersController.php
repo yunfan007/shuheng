@@ -168,11 +168,13 @@ final class MembersController extends Controller
         $admin = $this->app->requireAdmin();
         $member = $this->find('members', (int) $id, '会员不存在。');
         $data = $this->app->request->body;
+        $now = Support::now();
         $holdsBureauSeat = Db::existsSql(
             "SELECT 1 FROM appointments a JOIN org_units o ON o.id = a.org_unit_id
              WHERE a.member_id = ? AND o.code = 'BUREAU' AND a.revoked_at IS NULL
+               AND (a.start_at IS NULL OR a.start_at <= ?)
                AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?) LIMIT 1",
-            [$member['id'], Support::now()]
+            [$member['id'], $now, $now]
         );
         if ($holdsBureauSeat && (int) $admin['id'] !== (int) $member['id'] && !Auth::isFounder((int) $admin['id'])) {
             throw new DomainException('中央工作局成员的档案只能由本人或会长修改。');
@@ -186,9 +188,11 @@ final class MembersController extends Controller
         // 选举、继承或中央工作局席位持有人，其类别、机关归属与在册状态只能通过选举/继承/纪律程序变更。
         $protectedSeat = Db::existsSql(
             "SELECT 1 FROM appointments a JOIN org_units o ON o.id = a.org_unit_id
-             WHERE a.member_id = ? AND a.revoked_at IS NULL AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?)
+             WHERE a.member_id = ? AND a.revoked_at IS NULL
+               AND (a.start_at IS NULL OR a.start_at <= ?)
+               AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?)
                AND (o.code = 'BUREAU' OR o.selection_mode IN ('Elected','Succession')) LIMIT 1",
-            [$member['id'], Support::now()]
+            [$member['id'], $now, $now]
         );
         if ($protectedSeat && ($category !== $member['category'] || $orgId !== ($member['org_unit_id'] ? (int) $member['org_unit_id'] : null) || $status !== $member['status'])) {
             throw new DomainException('该会员持有选举、继承或中央工作局席位，其类别、机关与状态须经相应程序变更。');
@@ -210,11 +214,13 @@ final class MembersController extends Controller
     {
         $admin = $this->app->requireAdmin();
         $member = $this->find('members', (int) $id, '会员不存在。');
+        $now = Support::now();
         $holdsBureauSeat = Db::existsSql(
             "SELECT 1 FROM appointments a JOIN org_units o ON o.id = a.org_unit_id
              WHERE a.member_id = ? AND o.code = 'BUREAU' AND a.revoked_at IS NULL
+               AND (a.start_at IS NULL OR a.start_at <= ?)
                AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?) LIMIT 1",
-            [$member['id'], Support::now()]
+            [$member['id'], $now, $now]
         );
         if (($holdsBureauSeat || Auth::canIssueCards((int) $member['id'])) && (int) $admin['id'] !== (int) $member['id'] && !Auth::isFounder((int) $admin['id'])) {
             throw new DomainException('中央工作局成员与发卡人员的口令只能由本人或会长重置。');
