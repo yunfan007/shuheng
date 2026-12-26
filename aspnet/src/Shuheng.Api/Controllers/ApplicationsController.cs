@@ -212,6 +212,25 @@ public sealed class ApplicationsController(
             application.Applicant.JoinedAt = DateTime.UtcNow;
             // 只有机构成员在入会时落到其意向机关；普通会员与护航人员不加入机关。
             application.Applicant.OrgUnitId = approvedOrgUnitId;
+            // 机构成员首次入会登记一条非行政的会员职务记录，与 PHP 版保持同一数据口径；
+            // 该记录只用于展示成员在机关内的会员身份，不授予管理权限。
+            if (approvedOrgUnitId is int joinedOrgUnitId)
+            {
+                var memberRole = await db.Roles.FirstOrDefaultAsync(r => r.Code == "MEMBER", ct);
+                if (memberRole is not null)
+                {
+                    db.Appointments.Add(new Appointment
+                    {
+                        MemberId = application.ApplicantMemberId,
+                        RoleId = memberRole.Id,
+                        OrgUnitId = joinedOrgUnitId,
+                        AppointedByMemberId = member.Id,
+                        StartAt = DateTime.UtcNow,
+                        TermNo = 1,
+                        Note = "入会审批通过"
+                    });
+                }
+            }
             await db.SaveChangesAsync(ct);
 
             await notifier.SendAsync(application.ApplicantMemberId, "入会申请已通过",
