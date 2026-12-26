@@ -53,11 +53,13 @@ final class MembersController extends Controller
         if ($rows) {
             $ids = array_map('intval', array_column($rows, 'id'));
             $marks = implode(',', array_fill(0, count($ids), '?'));
+            $now = Support::now();
             $roleRows = Db::all(
                 "SELECT a.member_id, r.name FROM appointments a JOIN roles r ON r.id = a.role_id
                  WHERE a.member_id IN ({$marks}) AND a.revoked_at IS NULL
+                   AND (a.start_at IS NULL OR a.start_at <= ?)
                    AND (a.end_at IS NULL OR a.end_at = '' OR a.end_at > ?)",
-                array_merge($ids, [Support::now()])
+                array_merge($ids, [$now, $now])
             );
             foreach ($roleRows as $roleRow) {
                 $rolesByMember[(int) $roleRow['member_id']][] = $roleRow['name'];
@@ -88,11 +90,14 @@ final class MembersController extends Controller
              WHERE a.member_id = ? ORDER BY a.revoked_at IS NULL DESC, a.start_at DESC',
             [$member['id']]
         );
+        $now = Support::now();
         foreach ($appointments as &$row) {
             $codes = array_map('trim', explode(',', (string) ($row['seat_role_codes'] ?? '')));
             $row['election_seat'] = in_array($row['selection_mode'], ['Elected', 'Succession'], true)
                 || in_array($row['role_code'], $codes, true);
-            $row['active'] = empty($row['revoked_at']) && (empty($row['end_at']) || $row['end_at'] > Support::now());
+            $row['active'] = empty($row['revoked_at'])
+                && (empty($row['start_at']) || $row['start_at'] <= $now)
+                && (empty($row['end_at']) || $row['end_at'] > $now);
         }
         $member['appointments'] = $appointments;
         return $this->ok($member);
