@@ -233,7 +233,9 @@ public sealed class FileStorage(string rootPath)
         var normalized = relativePath.Replace('\\', '/').TrimStart('/');
         var full = Path.GetFullPath(Path.Combine(RootPath, normalized));
         var root = Path.GetFullPath(RootPath);
-        if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+        // 必须以目录分隔符收尾再比较，否则同级的 storage-backup 等目录也会被误判为存储根目录内。
+        var rootPrefix = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (!full.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("非法的文件路径。");
         return full;
     }
