@@ -189,7 +189,9 @@ public enum TicketStatus
     Resolved = 3,
     Closed = 4,
     Rejected = 5,
-    Expired = 6
+    Expired = 6,
+    /// <summary>提交人主动撤回；终态，保留记录与撤回说明以便追溯。</summary>
+    Withdrawn = 7
 }
 
 public enum TicketPriority

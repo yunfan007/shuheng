@@ -75,6 +75,7 @@ public sealed class TicketsController(
                 receiver = t.ReceiverOrgUnit!.Name,
                 overdue = t.Deadline < DateTime.UtcNow && t.Status != TicketStatus.Closed &&
                           t.Status != TicketStatus.Resolved && t.Status != TicketStatus.Expired
+                        && t.Status != TicketStatus.Withdrawn
             })
             .ToListAsync(ct);
 
@@ -189,7 +190,7 @@ public sealed class TicketsController(
         var isSubmitter = ticket.SubmitterId == member.Id;
         if (!isHandler && !isSubmitter) throw new UnauthorizedAccessException("无权跟进该工单。");
 
-        if (ticket.Status is TicketStatus.Closed or TicketStatus.Expired)
+        if (ticket.Status is TicketStatus.Closed or TicketStatus.Expired or TicketStatus.Withdrawn)
             throw new DomainRuleException("工单已关闭，如需继续请另开工单。");
 
         var isAdmin = await context.IsAdministrativeAsync(member.Id, ct);
@@ -209,7 +210,7 @@ public sealed class TicketsController(
             };
             // 管理员可以代受理机关直接办结，但同样不能把已关闭/已过期的工单倒回办理中。
             if (isAdmin && target == TicketStatus.Closed &&
-                ticket.Status is not (TicketStatus.Closed or TicketStatus.Expired))
+                ticket.Status is not (TicketStatus.Closed or TicketStatus.Expired or TicketStatus.Withdrawn))
                 allowed = true;
             if (!allowed)
                 throw new DomainRuleException("工单状态不能从当前环节直接变更为该状态。");
@@ -276,19 +277,19 @@ public sealed class TicketsController(
 
         if (ticket.SubmitterId != member.Id && !await context.IsAdministrativeAsync(member.Id, ct))
             throw new UnauthorizedAccessException("仅提交人可撤回工单。");
-        if (ticket.Status is TicketStatus.Closed or TicketStatus.Expired)
+        if (ticket.Status is TicketStatus.Closed or TicketStatus.Expired or TicketStatus.Withdrawn)
             throw new DomainRuleException("工单已关闭或过期，不能撤回。");
         if (ticket.Status is not (TicketStatus.Submitted or TicketStatus.Accepted))
             throw new DomainRuleException("工单已进入办理或答复环节，不能撤回；请联系受理机关。");
 
-        ticket.Status = TicketStatus.Closed;
+        ticket.Status = TicketStatus.Withdrawn;
         ticket.ClosedAt = DateTime.UtcNow;
-        ticket.Resolution = "提交人撤回";
+        ticket.Resolution = "会员撤回";
         ticket.UpdatedAt = DateTime.UtcNow;
         ticket.Updates.Add(new TicketUpdate
         {
             MemberId = member.Id,
-            Action = "提交人撤回",
+            Action = "撤回",
             Remark = request?.Remark ?? ""
         });
         await db.SaveChangesAsync(ct);
@@ -306,7 +307,8 @@ public sealed class TicketsController(
         var overdue = await db.Tickets
             .Where(t => t.Deadline < now &&
                         t.Status != TicketStatus.Closed && t.Status != TicketStatus.Resolved &&
-                        t.Status != TicketStatus.Rejected && t.Status != TicketStatus.Expired)
+                        t.Status != TicketStatus.Rejected && t.Status != TicketStatus.Expired
+                        && t.Status != TicketStatus.Withdrawn)
             .ToListAsync(ct);
 
         if (overdue.Count == 0) return;
