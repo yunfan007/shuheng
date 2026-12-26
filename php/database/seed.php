@@ -13,6 +13,15 @@ use Shuheng\BookNumberRules;
  */
 function seed_database(PDO $pdo): void
 {
+    // 先校验初始口令再写入任何数据，避免在缺少环境变量时留下半初始化数据库。
+    $password = getenv('SHUHENG_FOUNDER_PASSWORD');
+    if (!is_string($password) || trim($password) === '') {
+        throw new RuntimeException('首次初始化须设置环境变量 SHUHENG_FOUNDER_PASSWORD（至少 12 位独立强口令）；仓库不提供内置默认口令。');
+    }
+    if (strlen($password) < 12) {
+        throw new RuntimeException('环境变量 SHUHENG_FOUNDER_PASSWORD 至少 12 位；仓库不提供内置默认口令。');
+    }
+
     $now = Support::now();
     $insert = static function (string $table, array $data) use ($pdo): int {
         // `order` 等 SQLite 保留字必须加引号；这里与 Db::insert 保持同一规则。
@@ -123,7 +132,6 @@ function seed_database(PDO $pdo): void
     $addRole('AUDITOR', '审计员', 50, false, '独立查账，中枢须限期答复。');
     $addRole('MEMBER', '会员', 10, false, '享有纲要所定之基本权利。');
 
-    $password = getenv('SHUHENG_FOUNDER_PASSWORD') ?: 'Dfrisc@2026!';
     $hash = Support::hashPassword($password);
     $members = [];
     $addMember = static function (string $handle, string $name, string $email, ?string $orgCode, string $category, bool $founder = false) use (&$members, $units, $insert, $hash): int {

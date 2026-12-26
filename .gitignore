@@ -7,6 +7,11 @@ aspnet/src/Shuheng.Api/wwwroot/
 TestResults/
 coverage*
 
+# 本地凭据与环境配置（不得提交真实密钥、口令或连接串）
+.env
+.env.*
+**/appsettings.*.local.json
+
 # 运行时数据
 **/App_Data/*.db
 **/App_Data/*.db-*

@@ -23,7 +23,8 @@ var builder = WebApplication.CreateBuilder(args);
 foreach (var (variable, key) in new[]
 {
     ("SHUHENG_DB_PROVIDER", "Database:Provider"), ("SHUHENG_CONNECTION", "ConnectionStrings:Default"),
-    ("SHUHENG_SEED_DEMO", "Platform:SeedDemoData"), ("SHUHENG_UPLOAD_ROOT", "Platform:UploadRoot")
+    ("SHUHENG_SEED_DEMO", "Platform:SeedDemoData"), ("SHUHENG_UPLOAD_ROOT", "Platform:UploadRoot"),
+    ("SHUHENG_FOUNDER_PASSWORD", "Platform:FounderPassword")
 })
 {
     var value = Environment.GetEnvironmentVariable(variable);

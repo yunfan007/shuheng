@@ -26,8 +26,7 @@ public sealed class DatabaseSeeder(
     IHostEnvironment environment,
     ILogger<DatabaseSeeder> logger)
 {
-    public const string DefaultPassword = "Dfrisc@2026!";
-
+    // 首次初始化必须由部署者提供独立初始口令；仓库不内置任何默认口令或演示口令。
     // 演示会员共享初始化口令，故配置开关只能在开发环境生效，不能在正式库创建演示特权账号。
     private bool SeedDemo => environment.IsDevelopment() && config.GetValue("Platform:SeedDemoData", true);
 
@@ -177,10 +176,8 @@ public sealed class DatabaseSeeder(
         IReadOnlyDictionary<string, OrgUnit> units, IReadOnlyDictionary<string, Role> roles, CancellationToken ct)
     {
         var founderPassword = config["Platform:FounderPassword"];
-        if (!SeedDemo && (string.IsNullOrWhiteSpace(founderPassword) || founderPassword.Length < 12 ||
-                          founderPassword.Trim() == DefaultPassword))
-            throw new InvalidOperationException("初始化正式库须设置 Platform__FounderPassword（至少 12 位且不得使用演示口令）。");
-        if (string.IsNullOrWhiteSpace(founderPassword)) founderPassword = DefaultPassword;
+        if (string.IsNullOrWhiteSpace(founderPassword) || founderPassword.Length < 12)
+            throw new InvalidOperationException("首次初始化须设置 Platform__FounderPassword 或 SHUHENG_FOUNDER_PASSWORD（至少 12 位独立强口令）；仓库不提供内置默认口令。");
         var passwordHash = hasher.Hash(founderPassword);
 
         Member Make(string handle, string name, string email, string? orgCode,
