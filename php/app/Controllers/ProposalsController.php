@@ -238,6 +238,11 @@ final class ProposalsController extends Controller
         if ($proposal['type'] === 'Sanction') {
             $status = $proposal['target_sanction'] === 'Expulsion' ? 'Expelled' : 'Suspended';
             Db::update('members', ['status' => $status], 'id = ?', [$targetId]);
+            if ($status === 'Expelled') {
+                // 正式除名后同步撤销全部在任职务，避免除名者仍显示为在任。
+                $now = Support::now();
+                Db::update('appointments', ['revoked_at' => $now, 'end_at' => $now], 'member_id = ? AND revoked_at IS NULL', [$targetId]);
+            }
             $this->app->notify($targetId, '纪律处分', '依提案表决结果，您的会员状态变更为：' . Labels::of($status), 'Finance');
         } elseif ($proposal['type'] === 'Recall') {
             // 罢免只解除职务，不等于停权；是否停权须另经纪律程序。
