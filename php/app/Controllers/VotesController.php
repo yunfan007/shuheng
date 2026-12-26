@@ -105,25 +105,37 @@ final class VotesController extends Controller
             throw new DomainException('请选择有效的投票职务范围。');
         }
         $totalEligible = count(Auth::eligibleIds(['scope' => $scope, 'org_unit_id' => $orgId, 'role_code' => $roleCode]));
-        $voteId = Db::insert('votes', [
-            'title' => $title, 'description' => Support::str($data['description'] ?? ''), 'type' => $type,
-            'status' => 'Active', 'is_anonymous' => Support::bool($data['isAnonymous'] ?? false) ? 1 : 0,
-            'threshold' => $threshold, 'scope' => $scope, 'org_unit_id' => $orgId, 'role_code' => $roleCode,
-            'quorum_ratio' => $quorum, 'initiated_by_member_id' => $member['id'], 'deadline' => $deadline,
-            'closed_at' => null, 'related_type' => '', 'related_id' => null,
-            'total_eligible' => $totalEligible, 'result_summary' => '', 'created_at' => Support::now(),
-        ]);
+        if ($totalEligible === 0) throw new DomainException('该投票范围内没有在册会员，无法发起表决。');
         $options = $data['options'] ?? null;
         if (!is_array($options) || !$options) {
             $options = [['text' => '赞成', 'value' => 'yes'], ['text' => '反对', 'value' => 'no'], ['text' => '弃权', 'value' => 'abstain']];
         }
-        foreach (array_values($options) as $i => $option) {
-            if (!is_array($option)) continue;
-            Db::insert('vote_options', [
-                'vote_id' => $voteId, 'text' => Support::str($option['text'] ?? ''), 'value' => Support::str($option['value'] ?? ''),
-                'sort_order' => $i + 1, 'created_at' => Support::now(),
-            ]);
+        if (count($options) > 20) throw new DomainException('表决选项最多二十项。');
+        $cleanOptions = [];
+        foreach ($options as $option) {
+            if (!is_array($option)) throw new DomainException('表决选项格式不正确。');
+            $text = Support::str($option['text'] ?? '');
+            $value = Support::str($option['value'] ?? '');
+            if ($text === '' || $value === '') throw new DomainException('表决选项的名称与取值不可为空。');
+            $cleanOptions[] = ['text' => $text, 'value' => $value];
         }
+        $voteId = Db::transaction(function () use ($title, $data, $type, $scope, $threshold, $member, $deadline, $orgId, $roleCode, $quorum, $totalEligible, $cleanOptions) {
+            $voteId = Db::insert('votes', [
+                'title' => $title, 'description' => Support::str($data['description'] ?? ''), 'type' => $type,
+                'status' => 'Active', 'is_anonymous' => Support::bool($data['isAnonymous'] ?? false) ? 1 : 0,
+                'threshold' => $threshold, 'scope' => $scope, 'org_unit_id' => $orgId, 'role_code' => $roleCode,
+                'quorum_ratio' => $quorum, 'initiated_by_member_id' => $member['id'], 'deadline' => $deadline,
+                'closed_at' => null, 'related_type' => '', 'related_id' => null,
+                'total_eligible' => $totalEligible, 'result_summary' => '', 'created_at' => Support::now(),
+            ]);
+            foreach ($cleanOptions as $i => $option) {
+                Db::insert('vote_options', [
+                    'vote_id' => $voteId, 'text' => $option['text'], 'value' => $option['value'],
+                    'sort_order' => $i + 1, 'created_at' => Support::now(),
+                ]);
+            }
+            return $voteId;
+        });
         $this->app->audit('发起表决', 'vote', $title);
         return $this->ok(['id' => $voteId], 201);
     }
@@ -154,7 +166,8 @@ final class VotesController extends Controller
         $member = $this->app->requireAdmin();
         $vote = $this->find('votes', (int) $id, '表决不存在。');
         if ($vote['status'] !== 'Active') throw new DomainException('只有进行中的表决可以结束。');
-        $this->closeInternal($vote, $member);
+        $result = $this->closeInternal($vote, $member);
+        if ($result === null) throw new DomainException('只有进行中的表决可以结束。');
         return $this->ok(['ok' => true]);
     }
 
@@ -190,59 +203,66 @@ final class VotesController extends Controller
         return $this->ok(['ok' => true]);
     }
 
-    /** 结束并计票；$actor 为 null 表示系统自动到期开票。 */
-    public function closeInternal(array $vote, ?array $actor): array
+    /** 结束并计票；$actor 为 null 表示系统自动到期开票。返回 null 表示该表决已被其他请求结束。 */
+    public function closeInternal(array $vote, ?array $actor): ?array
     {
-        $options = Db::all('SELECT * FROM vote_options WHERE vote_id = ? ORDER BY sort_order, id', [$vote['id']]);
-        $counts = [];
-        foreach ($options as $option) {
-            $counts[$option['id']] = (int) Db::val('SELECT COUNT(*) FROM vote_ballots WHERE vote_id = ? AND option_id = ?', [$vote['id'], $option['id']]);
-        }
-        // 表决开启后若有会员离开，仍保留开启时的选民快照，
-        // 避免已投票数超过应投票人数；只有当前选民规模确实增长时，
-        // 才把新增的合格选民计入。
-        $eligible = max((int) $vote['total_eligible'], count(Auth::eligibleIds($vote)));
-        if ($vote['type'] === 'Election' || $vote['related_type'] === 'election') {
-            $approve = array_sum($counts);
-            $result = VoteRules::tally($eligible, ['yes' => $approve, 'no' => 0, 'abstain' => 0], $vote['threshold'], (float) $vote['quorum_ratio']);
-        } else {
-            $yes = 0; $no = 0; $abstain = 0;
+        // 自动到期开票与管理员手动结束可能同时发生：先以状态条件抢占结束权，
+        // 只有成功把 Active 改为 Closed 的请求才继续计票与落地结果，避免重复执行选举/提案/处分终局。
+        return Db::transaction(function () use ($vote, $actor) {
+            $changed = Db::update('votes', [
+                'status' => 'Closed', 'closed_at' => Support::now(),
+            ], "id = ? AND status = 'Active'", [$vote['id']]);
+            if ($changed !== 1) return null;
+
+            $options = Db::all('SELECT * FROM vote_options WHERE vote_id = ? ORDER BY sort_order, id', [$vote['id']]);
+            $counts = [];
             foreach ($options as $option) {
-                $value = $option['value'];
-                if ($value === 'yes' || $value === 'Approve') $yes += $counts[$option['id']];
-                elseif ($value === 'no' || $value === 'Reject') $no += $counts[$option['id']];
-                else $abstain += $counts[$option['id']];
+                $counts[$option['id']] = (int) Db::val('SELECT COUNT(*) FROM vote_ballots WHERE vote_id = ? AND option_id = ?', [$vote['id'], $option['id']]);
             }
-            $result = VoteRules::tally($eligible, ['yes' => $yes, 'no' => $no, 'abstain' => $abstain], $vote['threshold'], (float) $vote['quorum_ratio']);
-        }
-        Db::update('votes', [
-            'status' => 'Closed', 'closed_at' => Support::now(), 'result_summary' => $result['summary'],
-        ], 'id = ?', [$vote['id']]);
-        if ($vote['related_type'] === 'election' && $vote['related_id']) {
-            ElectionService::finalize((int) $vote['related_id'], $counts, $result);
-        } elseif ($vote['related_type'] === 'proposal' && $vote['related_id']) {
-            \Shuheng\ProposalService::finalize((int) $vote['related_id'], $result);
-        } elseif ($vote['related_type'] === 'discipline' && $vote['related_id']) {
-            // 除名表决：通过才正式除名；未通过则恢复在册，案件保持已决定但处分不执行。
-            $case = Db::one('SELECT * FROM discipline_cases WHERE id = ?', [$vote['related_id']]);
-            if ($case && $result['passed']) {
-                $now = Support::now();
-                Db::update('members', ['status' => 'Expelled'], 'id = ?', [$case['subject_member_id']]);
-                // 正式除名后同步终止全部在任职务，避免已除名者仍占用机关席位。
-                Db::update('appointments', ['revoked_at' => $now, 'end_at' => $now],
-                    'member_id = ? AND revoked_at IS NULL', [$case['subject_member_id']]);
-                Db::update('discipline_cases', ['sanction_type' => 'Expulsion', 'decision' => trim($case['decision'] . '；全员表决通过，正式除名'), 'status' => 'Closed'], 'id = ?', [$case['id']]);
-            } elseif ($case) {
-                $subjectStatus = (string) Db::val('SELECT status FROM members WHERE id = ?', [$case['subject_member_id']]);
-                // 只解除本案造成的临时封禁，不覆盖其他纪律案件或程序形成的停权、除名状态。
-                if ($subjectStatus === 'Banned') {
-                    Db::update('members', ['status' => 'Active'], 'id = ?', [$case['subject_member_id']]);
+            // 表决开启后若有会员离开，仍保留开启时的选民快照，
+            // 避免已投票数超过应投票人数；只有当前选民规模确实增长时，
+            // 才把新增的合格选民计入。
+            $eligible = max((int) $vote['total_eligible'], count(Auth::eligibleIds($vote)));
+            if ($vote['type'] === 'Election' || $vote['related_type'] === 'election') {
+                $approve = array_sum($counts);
+                $result = VoteRules::tally($eligible, ['yes' => $approve, 'no' => 0, 'abstain' => 0], $vote['threshold'], (float) $vote['quorum_ratio']);
+            } else {
+                $yes = 0; $no = 0; $abstain = 0;
+                foreach ($options as $option) {
+                    $value = $option['value'];
+                    if ($value === 'yes' || $value === 'Approve') $yes += $counts[$option['id']];
+                    elseif ($value === 'no' || $value === 'Reject') $no += $counts[$option['id']];
+                    else $abstain += $counts[$option['id']];
                 }
-                Db::update('discipline_cases', ['decision' => trim($case['decision'] . '；除名表决未通过，恢复在册'), 'status' => 'Closed'], 'id = ?', [$case['id']]);
+                $result = VoteRules::tally($eligible, ['yes' => $yes, 'no' => $no, 'abstain' => $abstain], $vote['threshold'], (float) $vote['quorum_ratio']);
             }
-        }
-        $this->app->audit('结束表决并计票', 'vote', $vote['title'] . '；' . $result['summary'], $actor['id'] ?? null);
-        return $result;
+            Db::update('votes', ['result_summary' => $result['summary']], 'id = ?', [$vote['id']]);
+            if ($vote['related_type'] === 'election' && $vote['related_id']) {
+                ElectionService::finalize((int) $vote['related_id'], $counts, $result);
+            } elseif ($vote['related_type'] === 'proposal' && $vote['related_id']) {
+                \Shuheng\ProposalService::finalize((int) $vote['related_id'], $result);
+            } elseif ($vote['related_type'] === 'discipline' && $vote['related_id']) {
+                // 除名表决：通过才正式除名；未通过则恢复在册，案件保持已决定但处分不执行。
+                $case = Db::one('SELECT * FROM discipline_cases WHERE id = ?', [$vote['related_id']]);
+                if ($case && $result['passed']) {
+                    $now = Support::now();
+                    Db::update('members', ['status' => 'Expelled'], 'id = ?', [$case['subject_member_id']]);
+                    // 正式除名后同步终止全部在任职务，避免已除名者仍占用机关席位。
+                    Db::update('appointments', ['revoked_at' => $now, 'end_at' => $now],
+                        'member_id = ? AND revoked_at IS NULL', [$case['subject_member_id']]);
+                    Db::update('discipline_cases', ['sanction_type' => 'Expulsion', 'decision' => trim($case['decision'] . '；全员表决通过，正式除名'), 'status' => 'Closed'], 'id = ?', [$case['id']]);
+                } elseif ($case) {
+                    $subjectStatus = (string) Db::val('SELECT status FROM members WHERE id = ?', [$case['subject_member_id']]);
+                    // 只解除本案造成的临时封禁，不覆盖其他纪律案件或程序形成的停权、除名状态。
+                    if ($subjectStatus === 'Banned') {
+                        Db::update('members', ['status' => 'Active'], 'id = ?', [$case['subject_member_id']]);
+                    }
+                    Db::update('discipline_cases', ['decision' => trim($case['decision'] . '；除名表决未通过，恢复在册'), 'status' => 'Closed'], 'id = ?', [$case['id']]);
+                }
+            }
+            $this->app->audit('结束表决并计票', 'vote', $vote['title'] . '；' . $result['summary'], $actor['id'] ?? null);
+            return $result;
+        });
     }
 
     private function dateTime(mixed $value): ?string
