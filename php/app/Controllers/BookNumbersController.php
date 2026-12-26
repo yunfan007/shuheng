@@ -8,6 +8,7 @@ use Shuheng\Db;
 use Shuheng\DomainException;
 use Shuheng\Labels;
 use Shuheng\Response;
+use Shuheng\Sequence;
 use Shuheng\Support;
 
 /**
@@ -80,6 +81,11 @@ final class BookNumbersController extends Controller
     {
         $member = $this->app->requireMember();
         $data = $this->app->request->body;
+        $orgId = Support::int($data['applicantOrgUnitId'] ?? 0);
+        // 与 ASP.NET 对齐：书籍号只能由申请机关管理员或平台管理员编定，普通会员不得替他机关占号。
+        if (!Auth::isAdmin((int) $member['id']) && !Auth::canManage((int) $member['id'], $orgId)) {
+            throw new \Shuheng\ForbiddenException('仅本机关管理员可申请书籍号。');
+        }
         $title = Support::str($data['title'] ?? '');
         if ($title === '') throw new DomainException('书名不能为空。');
         $wordCount = Support::int($data['wordCount'] ?? 0);
@@ -89,21 +95,27 @@ final class BookNumbersController extends Controller
         if ($firstPrintYear < 1900 || $firstPrintYear > $currentYear + 1) {
             throw new DomainException('首印年份不合法。');
         }
-        $orgId = Support::int($data['applicantOrgUnitId'] ?? 0);
         $org = $this->requireOrg($orgId);
         if (!$org['is_active']) throw new DomainException('申请机关已停用。');
+        if (in_array($org['type'], ['Assembly', 'StandingCommittee', 'AuditBoard'], true)) {
+            throw new DomainException('大会、常委会与审计席不编定书籍号；请选择常设业务机关。');
+        }
         $langCode = Support::int($data['languageCode'] ?? 0);
         $contentCode = Support::int($data['contentCode'] ?? 0);
         $lang = Db::one("SELECT * FROM code_table_entries WHERE table_type = 'Language' AND code = ? AND is_active = 1", [$langCode]);
         $content = Db::one("SELECT * FROM code_table_entries WHERE table_type = 'Content' AND code = ? AND is_active = 1", [$contentCode]);
         if (!$lang || !$content) throw new DomainException('语言类别或内容类别无效。');
         $year = (int) date('Y');
+        $slaText = (string) (Db::val('SELECT value FROM settings WHERE key = ?', ['book.sla_workdays']) ?? '');
+        $slaDays = preg_match('/^\d+$/', $slaText) && (int) $slaText > 0 && (int) $slaText <= 3650 ? (int) $slaText : 30;
         $serial = 0;
         Db::begin();
         try {
-            $lock = Db::pdo()->prepare('SELECT COALESCE(MAX(serial),0) FROM book_numbers WHERE language_code = ? AND content_code = ? AND year = ?');
-            $lock->execute([$langCode, $contentCode, $year]);
-            $serial = (int) $lock->fetchColumn() + 1;
+            // 先以现有最大序号校准流水，兼容种子与旧数据；之后使用持久化序号原子递增，避免并发撞号。
+            $existingMax = (int) Db::val('SELECT COALESCE(MAX(serial), 0) FROM book_numbers
+                WHERE language_code = ? AND content_code = ? AND year = ?', [$langCode, $contentCode, $year]);
+            Sequence::ensureAtLeast("BN-{$langCode}-{$contentCode}", $year, $existingMax);
+            $serial = Sequence::nextNumber("BN-{$langCode}-{$contentCode}", $year);
             if ($serial > 999) throw new DomainException('本年度该类别流水号已用尽。');
             $number = sprintf('%d%02d-%02d%03d', $langCode, $contentCode, $year % 100, $serial);
             $id = Db::insert('book_numbers', [
@@ -111,7 +123,7 @@ final class BookNumbersController extends Controller
                 'serial' => $serial, 'title' => $title, 'language' => $lang['label'], 'category' => $content['label'],
                 'word_count' => $wordCount, 'first_print_year' => $firstPrintYear,
                 'applicant_org_unit_id' => $org['id'], 'applicant_member_id' => $member['id'], 'status' => 'Allocated',
-                'allocated_at' => Support::now(), 'deadline' => Support::addWorkdays(Support::now(), max(1, min(60, (int) Db::val('SELECT value FROM settings WHERE key = ?', ['book.sla_workdays']) ?: 30))),
+                'allocated_at' => Support::now(), 'deadline' => Support::addWorkdays(Support::now(), $slaDays),
                 'note' => Support::str($data['note'] ?? ''), 'created_at' => Support::now(),
             ]);
             Db::commit();

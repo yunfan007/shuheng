@@ -155,13 +155,20 @@ final class Db
  */
 final class Sequence
 {
-    public static function next(string $prefix, int $year): string
+    /**
+     * 取出指定前缀与年度的下一个整数序号；并发下由单条 UPSERT 原子递增。
+     */
+    public static function nextNumber(string $prefix, int $year): int
     {
         $scope = strtoupper($prefix) . '-' . $year . '-';
-        // 单条语句完成取号，不提交调用方的事务。回滚业务时，票据号也一起回滚。
-        $next = Db::val('INSERT INTO sequences(scope, value) VALUES (?, 1)
+        // 单条语句完成取号，不提交调用方的事务。回滚业务时，序号也一起回滚。
+        return (int) Db::val('INSERT INTO sequences(scope, value) VALUES (?, 1)
             ON CONFLICT(scope) DO UPDATE SET value = value + 1 RETURNING value', [$scope]);
-        return Support::code($prefix, $year, (int) $next);
+    }
+
+    public static function next(string $prefix, int $year): string
+    {
+        return Support::code($prefix, $year, self::nextNumber($prefix, $year));
     }
 
     public static function ensureAtLeast(string $prefix, int $year, int $value): void
