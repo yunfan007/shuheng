@@ -23,7 +23,8 @@ public static class WalletSchemaUpgrade
             : "SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA=DATABASE()")
             .ToListAsync(ct);
         var wallet = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            { nameof(db.WalletAccounts), nameof(db.WalletCards), nameof(db.WalletEntries), nameof(db.MatterCharges) };
+            { nameof(db.WalletAccounts), nameof(db.WalletCards), nameof(db.WalletEntries), nameof(db.MatterCharges),
+              nameof(db.FeeNotices), nameof(db.FeeCases) };
         var model = db.GetService<IDesignTimeModel>().Model;
         var operations = db.GetService<IMigrationsModelDiffer>().GetDifferences(null, model.GetRelationalModel())
             .Where(op => op switch

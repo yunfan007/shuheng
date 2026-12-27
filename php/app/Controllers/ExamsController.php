@@ -20,9 +20,11 @@ final class ExamsController extends Controller
 {
     public function sessions(): Response
     {
-        $this->app->requireMember();
+        $member = $this->app->requireMember();
+        $isAdmin = Auth::isAdmin((int) $member['id']);
         $rows = Db::all(
-            'SELECT s.*, p.title AS paper, p.pass_score, p.total_score,
+            'SELECT s.id, s.paper_id, s.title, s.starts_at, s.ends_at, s.status, s.venue, s.entry_url, s.created_at,
+                    p.title AS paper, p.pass_score, p.total_score,
                     (SELECT COUNT(*) FROM exam_registrations r WHERE r.session_id = s.id) AS registered
              FROM exam_sessions s JOIN exam_papers p ON p.id = s.paper_id ORDER BY s.id DESC'
         );
@@ -32,7 +34,10 @@ final class ExamsController extends Controller
             $row['is_open'] = in_array($row['status'], ['Scheduled', 'Ongoing'], true)
                 && $row['ends_at'] >= $now;
             $row['status_label'] = Labels::of($row['status']);
+            // 纲要第 7 章：线上入口仅通过准考证向已报名考生载明，不对全员广播。
+            if (!$isAdmin) $row['entry_url'] = '';
         }
+        unset($row);
         return $this->ok($rows);
     }
 
@@ -187,28 +192,45 @@ final class ExamsController extends Controller
         $data = $this->app->request->body;
         $levelRank = max(1, min(3, Support::int($data['levelRank'] ?? 1, 1)));
         $paper = $this->find('exam_papers', (int) $session['paper_id'], '试卷不存在。');
+        if ($paper['status'] !== 'Approved') throw new DomainException('试卷未审定，不得开考。');
         if (Db::exists('exam_registrations', 'session_id = ? AND member_id = ?', [$session['id'], $member['id']])) throw new DomainException('您已报名本场考试。');
-        $isRetake = Support::bool($data['isRetake'] ?? false);
         $prior = (int) Db::val('SELECT COUNT(*) FROM exam_attempts a JOIN exam_registrations r ON r.id = a.registration_id WHERE r.member_id = ? AND r.session_id IN (SELECT id FROM exam_sessions WHERE paper_id = ?)', [$member['id'], $paper['id']]);
+        // 与 ASP.NET 版一致：是否补考由已评阅历史决定，不能由客户端传 false 绕过间隔与已通过限制。
+        $graded = Db::all(
+            "SELECT a.passed, COALESCE(NULLIF(a.submitted_at, ''), a.started_at) AS finished_at
+             FROM exam_attempts a JOIN exam_registrations r ON r.id = a.registration_id
+             WHERE r.member_id = ? AND r.session_id IN (SELECT id FROM exam_sessions WHERE paper_id = ?)
+               AND a.status = 'Graded'
+             ORDER BY a.id DESC",
+            [$member['id'], $paper['id']]
+        );
+        $isRetake = count($graded) > 0;
         if ($isRetake) {
-            $last = Db::one(
-                'SELECT a.* FROM exam_attempts a JOIN exam_registrations r ON r.id = a.registration_id WHERE r.member_id = ? AND r.session_id IN (SELECT id FROM exam_sessions WHERE paper_id = ?) ORDER BY a.id DESC LIMIT 1',
-                [$member['id'], $paper['id']]
-            );
-            if (!$last) throw new DomainException('没有可补考的历史成绩。');
-            if ((int) $last['passed'] === 1) throw new DomainException('该科目已通过，无需补考。');
-            $lastTwo = Db::all('SELECT passed FROM exam_attempts a JOIN exam_registrations r ON r.id = a.registration_id WHERE r.member_id = ? AND r.session_id IN (SELECT id FROM exam_sessions WHERE paper_id = ?) ORDER BY a.id DESC LIMIT 2', [$member['id'], $paper['id']]);
+            if ((int) $graded[0]['passed'] === 1) throw new DomainException('该科目已通过，无需补考；如需更高等级，应报考上级。');
+            $consecutiveFails = 0;
+            foreach ($graded as $item) {
+                if ((int) $item['passed'] === 1) break;
+                $consecutiveFails++;
+            }
             $baseGap = max(1, min(365, (int) Db::val('SELECT value FROM settings WHERE key = ?', ['exam.retake_gap_days'])));
             if ($baseGap <= 0) $baseGap = 7;
-            $gapDays = count($lastTwo) >= 2 && (int) $lastTwo[0]['passed'] === 0 && (int) $lastTwo[1]['passed'] === 0 ? max(30, $baseGap) : $baseGap;
-            $next = (new \DateTimeImmutable($last['submitted_at'] ?: $last['created_at'], new \DateTimeZone('UTC')))->modify("+{$gapDays} days")->format(Support::DATE_FORMAT);
-            if ($next > $now) throw new DomainException('补考间隔未满，最早可于 ' . $next . ' 报名。');
+            $gapDays = $consecutiveFails >= 2 ? max(30, $baseGap) : $baseGap;
+            $finished = (new \DateTimeImmutable($graded[0]['finished_at'], new \DateTimeZone('UTC')))->modify("+{$gapDays} days");
+            if ($finished > new \DateTimeImmutable($now, new \DateTimeZone('UTC'))) {
+                throw new DomainException('补考间隔不足：须于 ' . $finished->format('Y-m-d H:i') . " 之后方可再次报考（间隔 {$gapDays} 日）。");
+            }
         }
-        if ($paper['certification_id'] && $levelRank > 1) {
-            $prev = Db::one('SELECT * FROM certification_levels WHERE certification_id = ? AND rank = ?', [$paper['certification_id'], $levelRank - 1]);
-            if ($prev) {
-                $held = Db::one("SELECT h.id FROM certification_holders h JOIN certification_levels l ON l.id = h.level_id WHERE h.member_id = ? AND h.certification_id = ? AND l.name = ? AND h.status = 'Valid' AND h.expires_at > ?", [$member['id'], $paper['certification_id'], $prev['name'], $now]);
-                if (!$held) throw new DomainException('报考该级别须先取得' . $prev['name'] . '证书。');
+        if ($paper['certification_id']) {
+            $level = Db::one('SELECT * FROM certification_levels WHERE certification_id = ? AND rank = ?', [$paper['certification_id'], $levelRank]);
+            if (!$level) throw new DomainException('该场次不接受此报考级别。');
+            $prerequisite = trim((string) ($level['prerequisite_level'] ?? ''));
+            if ($prerequisite !== '') {
+                $held = Db::existsSql(
+                    "SELECT 1 FROM certification_holders h JOIN certification_levels l ON l.id = h.level_id
+                     WHERE h.member_id = ? AND h.certification_id = ? AND l.name = ? AND h.status = 'Valid' AND h.expires_at > ?",
+                    [$member['id'], $paper['certification_id'], $prerequisite, $now]
+                );
+                if (!$held) throw new DomainException('报考' . $level['name'] . '须先取得' . $prerequisite . '。');
             }
         }
         $id = Db::insert('exam_registrations', [
@@ -295,6 +317,8 @@ final class ExamsController extends Controller
         $this->app->requireAdmin();
         $reg = $this->find('exam_registrations', (int) $id, '报名记录不存在。');
         if ($reg['status'] !== 'Registered') throw new DomainException('当前报名状态不能核发准考证。');
+        $session = $this->find('exam_sessions', (int) $reg['session_id'], '考场不存在。');
+        if (in_array($session['status'], ['Cancelled', 'Published'], true)) throw new DomainException('场次已取消或结束，不能核发准考证。');
         $ticket = Sequence::next('ADM', (int) date('Y'));
         Db::update('exam_registrations', ['status' => 'Admitted', 'ticket_no' => $ticket], 'id = ?', [$reg['id']]);
         $this->app->notify((int) $reg['member_id'], '准考证已核发', '准考证号 ' . $ticket, 'Exam', 'exam_registration', (int) $reg['id']);
@@ -337,9 +361,9 @@ final class ExamsController extends Controller
     {
         $this->app->requireAdmin();
         $status = Support::str($this->app->request->query('status'));
-        $where = '1=1';
+        $where = "a.status <> 'InProgress'";
         $params = [];
-        if ($status !== '') { $where .= ' AND a.status = ?'; $params[] = $status; }
+        if ($status !== '') { $where = 'a.status = ?'; $params[] = $status; }
         $rows = Db::all(
             "SELECT a.*, m.display_name AS member, m.handle, p.title AS paper, s.title AS session,
                     (SELECT COALESCE(SUM(q.score),0) FROM exam_questions q WHERE q.paper_id = p.id AND q.section = 'Essay') AS essay_max
@@ -363,9 +387,12 @@ final class ExamsController extends Controller
         $questions = Db::all('SELECT * FROM exam_questions WHERE paper_id = ? ORDER BY number, id', [$paper['id']]);
         $answers = Support::decodeJson($attempt['answers_json'] ?? '{}', []);
         $inProgress = $attempt['status'] === 'InProgress';
+        // 交卷后到人工评阅完成前，标准答案和解析仍属于考务资料；
+        // 不能只判断 InProgress，否则 Submitted（待评阅）会直接泄露答案。
+        $showSolutions = Auth::isAdmin((int) $member['id']) || $attempt['status'] === 'Graded';
         foreach ($questions as &$question) {
             $question['my_answer'] = (string) ($answers[(string) $question['id']] ?? '');
-            if ($inProgress) { $question['answer'] = ''; $question['explanation'] = ''; }
+            if (!$showSolutions) { $question['answer'] = ''; $question['explanation'] = ''; }
         }
         $remaining = 0;
         if ($inProgress) {

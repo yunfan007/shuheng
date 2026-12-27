@@ -5,7 +5,7 @@
 // 维护：修改交互或接口契约时，请同步 router.js、api.js 与对应接口测试。
 // ─────────────────────────────────────────────────────────────
 import { computed, onMounted, reactive, ref } from 'vue'
-import { api } from '../api'
+import { api, formatDate } from '../api'
 import { session } from '../store'
 import AppModal from '../components/AppModal.vue'
 
@@ -18,7 +18,7 @@ const isAdmin = computed(() => session.user?.isAdmin || session.user?.isFounder)
 const blank = {
   id: null, code: '', name: '', category: '平台与数字', description: '',
   numberPrefix: 'M', slaDays: 3, approvalMode: 'TargetChain', approverRoleCode: '',
-  feeAmount: 0, feeNote: '', certificatePrefix: '', requiresAttachment: false,
+  feeAmount: 0, feeNote: '', feeKind: '', certificatePrefix: '', requiresAttachment: false,
   isActive: true, sortOrder: 100, formSchema: '[\n  {"key":"subject","label":"事由","type":"text","required":true,"title":true}\n]'
 }
 const form = reactive({ ...blank })
@@ -42,6 +42,7 @@ function openEdit(type) {
   error.value = ''
   Object.assign(form, {
     ...type,
+    feeKind: type.feeNotice?.kind === 'Free' ? '' : type.feeNotice?.kind || '',
     approverRoleCode: type.approverRoleCode || '',
     certificatePrefix: type.certificatePrefix || '',
     feeNote: type.feeNote || ''
@@ -59,8 +60,8 @@ function addField() {
 
 async function save() {
   // 收费依据随事项保存，必须在发起和扣款前向申请人公示。
-  if (form.feeAmount > 0 && !form.feeNote.trim()) {
-    error.value = '收费事项须填写收费依据，如价格公告或制度条款。'
+  if (form.feeAmount > 0 && (!form.feeKind || !form.feeNote.trim() || form.feeAmount > 50)) {
+    error.value = '请选择收费种类、填写收费依据，单项不得超过 50 元。'
     return
   }
   busy.value = true
@@ -70,7 +71,7 @@ async function save() {
       code: form.code, name: form.name, category: form.category, description: form.description,
       formSchema: form.formSchema, numberPrefix: form.numberPrefix, slaDays: Number(form.slaDays),
       approvalMode: form.approvalMode, approverRoleCode: form.approverRoleCode || null,
-      feeAmount: Number(form.feeAmount), feeNote: form.feeNote.trim() || null,
+      feeAmount: Number(form.feeAmount), feeNote: form.feeNote.trim(), feeKind: form.feeKind,
       certificatePrefix: form.certificatePrefix || null,
       requiresAttachment: !!form.requiresAttachment, isActive: !!form.isActive,
       sortOrder: Number(form.sortOrder)
@@ -127,7 +128,9 @@ onMounted(load)
             <td class="small">{{ type.category }}</td>
             <td class="small">{{ (modes.find(m => m[0] === type.approvalMode) || [])[1] || type.approvalMode }}</td>
             <td class="small">{{ type.slaDays }} 日</td>
-            <td class="small">{{ type.feeAmount > 0 ? type.feeAmount + ' 元' : '—' }}</td>
+            <td class="small">{{ type.feeAmount > 0 ? type.feeAmount + ' 元' : '—' }}
+              <div v-if="type.feeAmount > 0" class="muted">{{ type.feeNotice ? '生效 ' + formatDate(type.feeNotice.effectiveAt) : '待工作局公示' }}</div>
+            </td>
             <td class="small mono">{{ type.certificatePrefix || '—' }}</td>
             <td class="text-end small">{{ type.matterCount }}</td>
             <td><span class="badge" :class="type.isActive ? 'text-bg-success' : 'text-bg-secondary'">{{ type.isActive ? '启用' : '停用' }}</span></td>
@@ -167,8 +170,13 @@ onMounted(load)
         <label class="form-label small">职务代码</label>
         <input v-model="form.approverRoleCode" class="form-control mono" placeholder="如 SECRETARY" />
       </div>
-      <div class="col-md-4"><label class="form-label small">收费（元）</label><input v-model="form.feeAmount" type="number" min="0" max="1000000" step="0.01" class="form-control" /></div>
-      <div class="col-md-4"><label class="form-label small">收费依据{{ form.feeAmount > 0 ? ' *' : '' }}</label><input v-model="form.feeNote" class="form-control" placeholder="公示文件或制度条款" /></div>
+      <div class="col-md-4"><label class="form-label small">收费（元）</label><input v-model="form.feeAmount" type="number" min="0" max="50" step="0.01" class="form-control" /></div>
+      <div v-if="form.feeAmount > 0" class="col-md-4"><label class="form-label small">收费种类 *</label>
+        <select v-model="form.feeKind" class="form-select"><option value="">请选择</option><option value="Membership">会费</option>
+          <option value="Service">服务费（含委派任务）</option><option value="Publication">对外出版或发行</option><option value="Copy">约定复制与邮寄成本</option></select>
+      </div>
+      <div class="col-md-4"><label class="form-label small">收费依据{{ form.feeAmount > 0 ? ' *' : '' }}</label><input v-model="form.feeNote" maxlength="120" class="form-control" placeholder="公示文件或制度条款" /></div>
+      <div v-if="form.feeAmount > 0" class="col-12 small text-secondary">收费由中央工作局公示，每人每年累计不超过 100 元。调价预告期为 7 日，服务费为 15 日、每年最多调整两次。会员认证考试免费。</div>
       <div class="col-md-4"><label class="form-label small">出证前缀（留空不出证）</label><input v-model="form.certificatePrefix" class="form-control mono" /></div>
       <div class="col-md-4 d-flex align-items-end gap-4">
         <div class="form-check"><input v-model="form.requiresAttachment" type="checkbox" class="form-check-input" /><label class="form-check-label small">需附件</label></div>

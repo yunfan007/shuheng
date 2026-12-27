@@ -142,6 +142,8 @@ return [
     ['POST', '/matters/{id}/comments', [MattersController::class, 'comment']],
     ['POST', '/matters/{id}/complete', [MattersController::class, 'complete']],
     ['POST', '/matters/{id}/pay', [MattersController::class, 'pay']],
+    ['POST', '/matters/{id}/fee-cases', [MattersController::class, 'openFeeCase']],
+    ['POST', '/matters/{id}/fee-cases/{caseId}/decide', [MattersController::class, 'decideFeeCase']],
     ['POST', '/matters/{id}/archive', [MattersController::class, 'archive']],
     ['GET', '/matters/{id}', [MattersController::class, 'show']],
     ['GET', '/matters', [MattersController::class, 'index']],

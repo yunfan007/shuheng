@@ -146,13 +146,23 @@ public sealed class CertificationsController(
     public async Task<IActionResult> Holders([FromQuery] int? memberId, [FromQuery] int? certificationId,
         CancellationToken ct)
     {
+        var member = await context.RequireMemberAsync(ct);
+        var isAdmin = await context.IsAdministrativeAsync(member.Id, ct);
+        if (!isAdmin)
+        {
+            if (memberId is not null && memberId != member.Id)
+                throw new UnauthorizedAccessException("只能查看本人的证书记录。");
+            // 认证是能力证明，不是公开的会员名册；普通会员只能看到自己的持证记录。
+            memberId = member.Id;
+        }
+
         var query = db.CertificationHolders.AsNoTracking()
             .Include(h => h.Certification).Include(h => h.Level).Include(h => h.Member).AsQueryable();
 
         if (memberId is not null) query = query.Where(h => h.MemberId == memberId);
         if (certificationId is not null) query = query.Where(h => h.CertificationId == certificationId);
 
-        var items = await query.OrderByDescending(h => h.IssuedAt)
+        var rows = await query.OrderByDescending(h => h.IssuedAt)
             .Select(h => new
             {
                 h.Id, h.CertificateNo, certification = h.Certification!.Name,
@@ -162,7 +172,14 @@ public sealed class CertificationsController(
             })
             .ToListAsync(ct);
 
-        return Ok(items);
+        if (isAdmin) return Ok(rows);
+
+        // 状态理由可能包含纪律/内部处理信息，不向普通会员广播；MemberId 也不是前端所需字段。
+        return Ok(rows.Select(h => new
+        {
+            h.Id, h.CertificateNo, h.certification, h.level, h.holder,
+            h.IssuedAt, h.ExpiresAt, h.Status, h.expired
+        }));
     }
 
     /// <summary>

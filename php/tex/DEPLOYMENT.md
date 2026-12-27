@@ -21,7 +21,7 @@ PHP-FPM 8.2+  ──►  app/（业务代码）
   ├─► storage/shuheng.db       SQLite（WAL）
   ├─► storage/uploads/         文书与附件
   ├─► storage/logs/            应用与 PHP 错误日志
-  └─► storage/app.key          未设置 SHUHENG_KEY 时的主密钥
+   └─► storage/app.key          旧部署密钥（生产缺少显式 SHUHENG_KEY 时兼容读取）
 ```
 
 **Web 根目录只能是 `public/`。** `app/`、`storage/`、`database/`、`frontend/`、`tex/`、`release/` 都不应被 Web 服务器直接暴露。
@@ -97,9 +97,12 @@ PHP 版通过环境变量配置，不依赖 `.env` 文件：
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `SHUHENG_KEY` | 自动生成 `storage/app.key` | 32 字节随机数的 Base64；用于敏感字段与私钥寄存加密。生产必须显式配置并备份 |
+| `SHUHENG_ENV` | `production` | 只能是 `production` 或 `development`；默认按生产安全策略处理 |
+| `SHUHENG_KEY` | 无（兼容读取旧 `storage/app.key`） | 32 字节随机数的 Base64；用于敏感字段与私钥寄存加密。生产建议显式注入并备份 |
 | `SHUHENG_DB` | `storage/shuheng.db` | SQLite 文件绝对路径；可指向独立数据盘 |
 | `SHUHENG_STORAGE` | `storage/` | 运行时目录；可指向 Web 根之外的数据盘 |
+| `SHUHENG_FOUNDER_PASSWORD` | 无 | 首次初始化必填，至少 12 位独立强口令；仓库不提供默认口令 |
+| `SHUHENG_SEED_DEMO` | `0` | 仅 `SHUHENG_ENV=development` 时可设为 `1`，写入演示会员与业务记录 |
 | `SHUHENG_GPG` | `gpg`（PATH） | GnuPG 可执行文件绝对路径 |
 
 生成主密钥：
@@ -630,6 +633,5 @@ php -S 127.0.0.1:8080 -t public public/router.php
 - 架构图：[`architecture.png`](architecture.png)
 - 仓库总览：[`../../README.md`](../../README.md)
 - ASP.NET 版部署手册：[`../../aspnet/tex/shuheng-manual.tex`](../../aspnet/tex/shuheng-manual.tex)
-
 
 

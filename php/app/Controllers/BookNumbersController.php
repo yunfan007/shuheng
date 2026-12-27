@@ -28,10 +28,22 @@ final class BookNumbersController extends Controller
 
     public function index(): Response
     {
-        $this->app->requireMember();
+        $member = $this->app->requireMember();
         [$page, $size, $offset] = Support::page($this->app->request->int('page', 1), $this->app->request->int('pageSize', 20));
         $where = ['1=1'];
         $params = [];
+        if (!Auth::isAdmin((int) $member['id'])) {
+            $scope = array_values(array_unique(array_map('intval', Auth::managedScope((int) $member['id']))));
+            if ($scope) {
+                $placeholders = implode(',', array_fill(0, count($scope), '?'));
+                $where[] = "(b.applicant_member_id = ? OR b.applicant_org_unit_id IN ({$placeholders}))";
+                $params[] = (int) $member['id'];
+                array_push($params, ...$scope);
+            } else {
+                $where[] = 'b.applicant_member_id = ?';
+                $params[] = (int) $member['id'];
+            }
+        }
         $q = Support::str($this->app->request->query('q'));
         if ($q !== '') { $where[] = '(b.number LIKE ? OR b.title LIKE ?)'; array_push($params, "%{$q}%", "%{$q}%"); }
         $status = Support::str($this->app->request->query('status'));
@@ -55,7 +67,7 @@ final class BookNumbersController extends Controller
      */
     public function show(string $id): Response
     {
-        $this->app->requireMember();
+        $member = $this->app->requireMember();
         $item = Db::one(
             "SELECT b.*, m.display_name AS applicant, o.name AS org_unit
              FROM book_numbers b
@@ -65,6 +77,9 @@ final class BookNumbersController extends Controller
             [(int) $id]
         );
         if (!$item) throw new \Shuheng\NotFoundException('书籍号不存在。');
+        if (!$this->canRead($item, $member)) {
+            throw new \Shuheng\ForbiddenException('无权查看该书籍号申请。');
+        }
         $item['overdue'] = $item['status'] === 'Allocated' && $item['deadline'] !== '' && $item['deadline'] < Support::now();
         $item['status_label'] = Labels::of($item['status']);
         $item['composition'] = sprintf(
@@ -142,7 +157,10 @@ final class BookNumbersController extends Controller
         $book = $this->find('book_numbers', (int) $id, '书籍号不存在。');
         if ($book['status'] === 'Voided') throw new DomainException('已作废书籍号不能登记编印。');
         if ($book['status'] === 'Printed') throw new DomainException('该书籍号已登记编印。');
-        $this->requireApplicantOrManager($book, $member);
+        // 与作废/ASP.NET 一致：申请编印是机关管理行为，普通申请人不能自行确认编印。
+        if (!Auth::isAdmin((int) $member['id']) && !Auth::canManage((int) $member['id'], (int) $book['applicant_org_unit_id'])) {
+            throw new \Shuheng\ForbiddenException('只有申请机关或管理员可以登记编印。');
+        }
         Db::update('book_numbers', ['status' => 'Printed'], 'id = ?', [$book['id']]);
         $this->app->audit('登记编印', 'book', (string) $book['number']);
         return $this->ok(['ok' => true]);
@@ -163,11 +181,10 @@ final class BookNumbersController extends Controller
         return $this->ok(['ok' => true]);
     }
 
-    private function requireApplicantOrManager(array $book, array $member): void
+    private function canRead(array $book, array $member): bool
     {
-        if (Auth::isAdmin((int) $member['id'])) return;
-        if ((int) $book['applicant_member_id'] === (int) $member['id']) return;
-        if (Auth::canManage((int) $member['id'], (int) $book['applicant_org_unit_id'])) return;
-        throw new \Shuheng\ForbiddenException('无权操作该书籍号。');
+        return Auth::isAdmin((int) $member['id'])
+            || (int) $book['applicant_member_id'] === (int) $member['id']
+            || Auth::canManage((int) $member['id'], (int) $book['applicant_org_unit_id']);
     }
 }

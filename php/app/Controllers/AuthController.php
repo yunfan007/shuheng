@@ -35,8 +35,8 @@ final class AuthController extends Controller
             $this->app->audit('登录失败', 'auth', "账号 {$handle}", $member['id'] ?? null);
             throw new DomainException('会内称谓或口令不正确。');
         }
-        if (in_array($member['status'], ['Deleted', 'Expelled'], true)) {
-            throw new DomainException('账号已终止，如有异议请依纲要提起申诉。');
+        if (!in_array((string) $member['status'], ['Active', 'Pending', 'Banned'], true)) {
+            throw new DomainException('账号当前状态不可登录，如有异议请依纲要提起申诉。');
         }
         if (!empty($member['totp_enabled'])) {
             if ($totp === '') return $this->ok(['requiresTotp' => true]);
@@ -166,9 +166,19 @@ final class AuthController extends Controller
         $current = (string) $this->app->request->input('currentPassword', '');
         $new = (string) $this->app->request->input('newPassword', '');
         if (!Support::verifyPassword($current, $member['password_hash'])) throw new DomainException('原口令不正确。');
-        if (strlen($new) < 8) throw new DomainException('新口令至少八位。');
+        $forcedFounder = !empty($member['force_password_change']) && Auth::isFounder((int) $member['id']);
+        if (strlen($new) < ($forcedFounder ? 12 : 8)) {
+            throw new DomainException($forcedFounder ? '会长首登改密至少使用 12 位口令。' : '新口令至少八位。');
+        }
         if (Support::verifyPassword($new, $member['password_hash'])) throw new DomainException('新口令不能与原口令相同。');
-        Db::update('members', ['password_hash' => Support::hashPassword($new), 'force_password_change' => 0], 'id = ?', [$member['id']]);
+        if (Db::update('members', ['password_hash' => Support::hashPassword($new), 'force_password_change' => 0], 'id = ?', [$member['id']]) !== 1) {
+            throw new DomainException('口令未能更新，请稍后重试。');
+        }
+        // 清除首登标记后立即读取新状态并轮换 SID，避免当前请求仍持有旧会话快照。
+        $fresh = Db::one('SELECT * FROM members WHERE id = ?', [$member['id']]);
+        if (!$fresh) throw new DomainException('会员记录不存在，口令未能更新。');
+        Auth::signIn($fresh);
+        $this->app->member = $fresh;
         $this->app->audit('修改口令', 'auth');
         return $this->ok(['ok' => true]);
     }

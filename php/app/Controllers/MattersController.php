@@ -19,6 +19,8 @@ use Shuheng\Wallet;
  */
 final class MattersController extends Controller
 {
+    use MatterFees;
+
     public function types(): Response
     {
         $this->app->requireMember();
@@ -27,7 +29,11 @@ final class MattersController extends Controller
         $sql = 'SELECT mt.*, (SELECT COUNT(*) FROM matters m WHERE m.matter_type_id = mt.id) AS matter_count FROM matter_types mt'
             . ($includeInactive ? '' : ' WHERE mt.is_active = 1')
             . ' ORDER BY mt.category, mt.sort_order, mt.id';
-        return $this->ok(Db::all($sql));
+        $types = Db::all($sql);
+        $notices = array_column(Db::all('SELECT * FROM fee_notices WHERE id IN
+            (SELECT MAX(id) FROM fee_notices GROUP BY type_id)'), null, 'type_id');
+        foreach ($types as &$type) $type['fee_notice'] = $notices[$type['id']] ?? null;
+        return $this->ok($types);
     }
 
     /**
@@ -50,14 +56,23 @@ final class MattersController extends Controller
         if (Db::exists('matter_types', 'code = ?', [$code])) throw new DomainException('事项类型代码已存在。');
         $schema = $this->schemaInput($data['formSchema'] ?? []);
         MatterRules::validateSchema($schema);
-        $id = $this->insertType($data, $code, $name, $schema);
-        $this->app->audit('新增事项类型', 'matter', "{$code} {$name}");
-        return $this->ok(['id' => $id], 201);
+        return Db::transaction(function () use ($data, $code, $name, $schema) {
+            $id = $this->insertType($data, $code, $name, $schema);
+            $this->publish($id, $this->app->requireAdmin()['id'], false, $data);
+            $this->app->audit('新增事项类型', 'matter', "{$code} {$name}");
+            return $this->ok(['id' => $id], 201);
+        });
     }
 
     public function updateType(string $id): Response
     {
         $this->app->requireAdmin();
+        return Db::transaction(fn () => $this->updateTypeAndNotice((int) $id));
+    }
+
+    private function updateTypeAndNotice(int $id): Response
+    {
+        Db::run('UPDATE matter_types SET sort_order=sort_order WHERE id=?', [$id]);
         $type = $this->find('matter_types', (int) $id, '事项类型不存在。');
         $data = $this->app->request->body;
         $code = strtoupper(Support::str($data['code'] ?? $type['code']));
@@ -79,6 +94,7 @@ final class MattersController extends Controller
             'is_active' => Support::bool($data['isActive'] ?? $type['is_active']) ? 1 : 0,
             'sort_order' => Support::int($data['sortOrder'] ?? $type['sort_order']),
         ], 'id = ?', [$type['id']]);
+        $this->publish($type['id'], $this->app->requireAdmin()['id'], $type['fee_amount'] > 0, $data);
         $this->app->audit('修改事项类型', 'matter', "{$code} {$name}");
         return $this->ok(['ok' => true]);
     }
@@ -125,8 +141,8 @@ final class MattersController extends Controller
             $where[] = 'mt.applicant_id = ?'; $params[] = $member['id'];
         } elseif ($scope === 'inbox') {
             [$where[], $params] = $this->inbox((int) $member['id']);
-        } elseif ($scope === 'all' && !Auth::isAdmin((int) $member['id'])) {
-            throw new \Shuheng\ForbiddenException('只有管理员可以查看全部事项。');
+        } elseif ($scope === 'all') {
+            [$where[], $params] = $this->visibleScope($member['id']);
         }
         $status = Support::str($this->app->request->query('status'));
         if ($status !== '') { $where[] = 'mt.status = ?'; $params[] = $status; }
@@ -176,14 +192,22 @@ final class MattersController extends Controller
         );
         foreach ($matter['events'] as &$event) $event['by'] = $event['by_name'];
         $matter['can_approve'] = $this->canApprove($matter, $member);
-        $matter['can_complete'] = $this->canComplete($matter, $member);
-        $matter['charge'] = $this->charge($matter, $type, $matter['org_unit']);
-        $payable = $member['status'] === 'Active' && $matter['status'] === 'Approved' && $matter['fee_status'] === 'Unpaid'
+        $owner = $member['id'] === $matter['applicant_id'];
+        $manage = $this->canManageOrFounder($member['id'], $matter['org_unit_id']);
+        $matter['can_manage'] = $manage;
+        $matter['fee_cases'] = $owner || $manage ? Db::all('SELECT * FROM fee_cases WHERE matter_id=? ORDER BY id DESC', [$matter['id']]) : [];
+        $pending = array_values(array_filter($matter['fee_cases'], fn ($f) => $f['status'] === 'Pending'))[0] ?? null;
+        $matter['can_complete'] = !$pending && $this->canComplete($matter, $member) && $matter['fee_status'] !== 'Unpaid';
+        $matter['charge'] = $this->charge($matter);
+        $matter['can_decide_fee'] = !$owner && $manage && $pending && ($pending['kind'] !== 'Relief' || Auth::isBureau($member['id']));
+        $matter['can_request_fee'] = !$pending && $owner && $matter['charge'] && $member['status'] === 'Active'
+            && in_array($matter['status'], ['Approved','Completed','Archived'], true);
+        $payable = !$pending && $matter['fee_amount'] > 0 && $matter['fee_amount'] <= 50 && $member['status'] === 'Active' && $matter['status'] === 'Approved' && $matter['fee_status'] === 'Unpaid'
             && empty($matter['receipt_no']) && !empty($matter['charge']['basis']) && empty($matter['charge']['paid_at']);
         $matter['can_pay'] = $payable && $this->canRegisterPayment($matter, $member);
         $matter['can_pay_with_wallet'] = $payable && (int) $matter['applicant_id'] === (int) $member['id'];
-        $matter['can_archive'] = $matter['status'] === 'Completed' && (Auth::isAdmin((int) $member['id']) || Auth::canManage((int) $member['id'], (int) $matter['org_unit_id']));
-        $matter['can_cancel'] = (int) $matter['applicant_id'] === (int) $member['id'] && $matter['fee_status'] !== 'Paid'
+        $matter['can_archive'] = in_array($matter['status'], ['Completed','Rejected','Cancelled'], true) && $manage;
+        $matter['can_cancel'] = !$pending && $owner && $matter['fee_status'] !== 'Paid'
             && in_array($matter['status'], ['Submitted', 'InReview', 'Approved'], true);
         $matter['can_comment'] = true;
         return $this->ok($matter);
@@ -201,7 +225,7 @@ final class MattersController extends Controller
         $org = $this->requireOrg($orgId);
         if (!$org['is_active']) throw new DomainException('办理机关已停用。');
         // 大会与常委会非常设，不能作为日常事项的承办机关；其议案统一走提案与全员表决。
-        if (in_array($org['type'], ['Assembly', 'StandingCommittee'], true)) {
+        if (in_array($org['type'], ['Assembly', 'StandingCommittee', 'AuditBoard'], true)) {
             throw new DomainException('全体会员大会及其常务机构不承办日常事项，请改用提案与全员表决。');
         }
         $formData = $data['formData'] ?? '{}';
@@ -218,8 +242,9 @@ final class MattersController extends Controller
         $orgId = (int) $org['id'];
         $fee = $this->feeConfig([], $type)['fee_amount'];
         $code = Sequence::next($type['number_prefix'] ?: 'M', (int) date('Y'));
+        if ($type !== $this->find('matter_types', $type['id'])) throw new DomainException('配置已变更，请刷新。');
         $now = Support::now();
-        $deadline = $type['sla_days'] ? Support::addWorkdays($now, (int) $type['sla_days']) : $now;
+        $deadline = $type['sla_days'] ? Support::addWorkdays($now, (int) $type['sla_days']) : null;
         $matterId = Db::insert('matters', [
             'code' => $code, 'matter_type_id' => $type['id'], 'title' => $title, 'applicant_id' => $member['id'],
             'org_unit_id' => $orgId, 'form_data' => (string) $formData, 'status' => 'Submitted', 'current_step' => 0,
@@ -229,7 +254,7 @@ final class MattersController extends Controller
         ]);
         if ($fee > 0) {
             Db::insert('matter_charges', [
-                'matter_id' => $matterId, 'project' => $type['name'], 'basis' => trim($type['fee_note']),
+                'matter_id' => $matterId, 'project' => $type['name'], 'basis' => $this->publishedBasis($type, $formData),
                 'collector' => $org['name'], 'amount_cents' => Wallet::toCents($fee),
             ]);
         }
@@ -298,13 +323,20 @@ final class MattersController extends Controller
 
     public function complete(string $id): Response
     {
+        return Db::transaction(fn () => $this->completeLocked((int) $id));
+    }
+
+    private function completeLocked(int $id): Response
+    {
         $member = $this->app->requireMember();
-        $matter = $this->find('matters', (int) $id, '事项不存在。');
+        $matter = $this->feeLock($id);
         if (!$this->canComplete($matter, $member)) throw new \Shuheng\ForbiddenException('您无权办结该事项。');
+        $this->ensureNoPending($id);
         if ($matter['fee_amount'] > 0 && $matter['fee_status'] !== 'Paid') throw new DomainException('该事项尚有待缴费用，请先登记收费。');
         $result = Support::str($this->app->request->input('result'));
         if ($result === '') throw new DomainException('请填写办结说明。');
         $type = Db::one('SELECT * FROM matter_types WHERE id = ?', [$matter['matter_type_id']]);
+        if ($type['requires_attachment'] && !Db::exists('matter_attachments', 'matter_id=?', [$id])) throw new DomainException('请先上传必需附件。');
         $cert = '';
         if (!empty($type['certificate_prefix'])) $cert = Sequence::next((string) $type['certificate_prefix'], (int) date('Y'));
         $now = Support::now();
@@ -349,8 +381,9 @@ final class MattersController extends Controller
                 [$id, $matter['applicant_id'], $matter['fee_amount'], $actor]);
             if ($changed !== 1) throw new DomainException('仅已批准且尚未缴费的事项可收款。');
             if (!$wallet && !$this->canRegisterPayment($matter, $member)) throw new \Shuheng\ForbiddenException('收款权限已变更。');
-            $type = $this->find('matter_types', (int) $matter['matter_type_id'], '事项类型不存在。');
-            $charge = $this->charge($matter, $type, $this->orgName((int) $matter['org_unit_id']));
+            $this->ensureNoPending($id);
+            $this->checkYear($matter['applicant_id'], $amount, $now);
+            $charge = $this->charge($matter);
             if (!$charge || trim($charge['basis']) === '' || $charge['collector'] === '') throw new DomainException('尚未公示收费依据或收款机关，请联系办理机关。');
             if ($amount !== $charge['amount_cents'] || isset($charge['receipt_no']) || isset($charge['paid_at'])) {
                 throw new DomainException('收费记录不一致，请联系办理机关核对。');
@@ -367,7 +400,7 @@ final class MattersController extends Controller
                 'handler' => $wallet ? '平台自动扣款' : $member['display_name'], 'paid_at' => $now,
             ];
             if (!Db::update('matter_charges', $record, 'matter_id = ? AND receipt_no IS NULL', [$id])) {
-                Db::insert('matter_charges', ['matter_id' => $id] + $record + $charge);
+                throw new DomainException('收费快照已变更，请刷新后核对。');
             }
             $balanceCents = $wallet ? Wallet::post($actor, -$amount, $now, matterId: $id, receiptNo: $receiptNo) : null;
             $label = $wallet ? '钱包缴费' : '线下收款';
@@ -382,12 +415,13 @@ final class MattersController extends Controller
     {
         $member = $this->app->requireMember();
         $matter = $this->find('matters', (int) $id, '事项不存在。');
-        if ($matter['status'] !== 'Completed') throw new DomainException('只有已办结事项可以归档。');
-        if (!Auth::isAdmin((int) $member['id']) && !Auth::canManage((int) $member['id'], (int) $matter['org_unit_id'])) {
+        if (!in_array($matter['status'], ['Completed','Rejected','Cancelled'], true)) throw new DomainException('仅已办结、驳回或撤销的事项可归档。');
+        if (!$this->canManageOrFounder($member['id'], $matter['org_unit_id'])) {
             throw new \Shuheng\ForbiddenException('只有办理机关可以归档。');
         }
         $ref = Sequence::next('ARC', (int) date('Y'));
-        Db::update('matters', ['status' => 'Archived', 'archived_at' => Support::now(), 'archive_ref' => $ref], 'id = ?', [$matter['id']]);
+        if (!Db::update('matters', ['status' => 'Archived', 'archived_at' => Support::now(), 'archive_ref' => $ref],
+            'id = ? AND status=? AND archived_at IS NULL', [$matter['id'], $matter['status']])) throw new DomainException('已归档，请刷新。');
         $this->event($matter['id'], 'archived', "归档 {$ref}", (int) $member['id']);
         $this->app->audit('归档事项', 'matter', $matter['code']);
         return $this->ok(['ok' => true, 'archiveRef' => $ref]);
@@ -404,6 +438,7 @@ final class MattersController extends Controller
             $changed = Db::update('matters', ['status' => 'Cancelled'],
                 "id = ? AND status IN ('Submitted', 'InReview', 'Approved') AND fee_status <> 'Paid'", [$matter['id']]);
             if (!$changed) throw new DomainException('事项已结束或已缴费，已收费事项须先办理退费。');
+            $this->ensureNoPending($matter['id']);
             $this->event($matter['id'], 'cancelled', '撤销事项', (int) $member['id']);
             $this->app->audit('撤销事项', 'matter', $matter['code']);
         });
@@ -467,9 +502,9 @@ final class MattersController extends Controller
         $member = $this->app->requireMember();
         $scope = Support::str($this->app->request->query('scope'), 'mine');
         if (!in_array($scope, ['mine', 'inbox', 'all'], true)) $scope = 'mine';
-        if ($scope === 'all') $this->app->requireAdmin();
         $where = ['1=1'];
         $params = [];
+        if ($scope === 'all') [$where[], $params] = $this->visibleScope($member['id']);
         if ($scope === 'mine') { $where[] = 'mt.applicant_id = ?'; $params[] = $member['id']; }
         elseif ($scope === 'inbox') {
             [$where[], $params] = $this->inbox((int) $member['id']);
@@ -524,20 +559,25 @@ final class MattersController extends Controller
     {
         $cents = Wallet::toCents($data['feeAmount'] ?? $type['fee_amount'] ?? 0, true);
         $note = $data['feeNote'] ?? $type['fee_note'] ?? '';
-        if (!is_string($note) || ($cents > 0 && trim($note) === '')) throw new DomainException('收费事项须公示收费说明及依据。');
+        if ($cents > 5000) throw new DomainException('会员单项收费不得超过 50 元。');
+        if (!is_string($note) || mb_strlen(trim($note)) > 120 || ($cents > 0 && trim($note) === '')) throw new DomainException('收费事项须公示收费说明及依据（最多 120 字）。');
         return ['fee_amount' => $cents / 100, 'fee_note' => trim($note)];
     }
 
-    /** 公示、缴费、票据查验共用同一快照；升级前的未缴事项按原金额补录，不以当前定价覆盖。 */
-    private function charge(array $matter, array $type, ?string $collector): ?array
+    /** 缺原始收费快照时拒绝扣款；不能用今天的依据补写以前的公示。 */
+    private function charge(array $matter): ?array
     {
-        if ($matter['fee_amount'] <= 0) return null;
-        $snapshot = Db::one('SELECT project, basis, collector, amount_cents, receipt_no, method, payer, handler, paid_at
+        return Db::one('SELECT project, basis, collector, amount_cents, receipt_no, method, payer, handler, paid_at
             FROM matter_charges WHERE matter_id = ?', [$matter['id']]);
-        if ($snapshot) return $snapshot;
-        if ($matter['fee_status'] === 'Paid') return null; // 不虚构旧票据的承办人与收费依据。
-        return ['project' => $type['name'], 'basis' => trim((string) $type['fee_note']),
-            'collector' => $collector ?? '', 'amount_cents' => Wallet::toCents($matter['fee_amount'])];
+    }
+
+    /** 列表与导出使用同一管辖范围，普通机关管理权不是全平台读取权。 */
+    private function visibleScope(int $viewer): array
+    {
+        if (Auth::isFounder($viewer)) return ['1=1', []];
+        $units = Auth::managedOrgUnitIds($viewer);
+        $slots = implode(',', array_fill(0, count($units), '?')) ?: 'NULL';
+        return ["(mt.applicant_id=? OR mt.org_unit_id IN ({$slots}))", [$viewer, ...$units]];
     }
 
     private function canRegisterPayment(array $matter, array $member): bool
@@ -589,15 +629,17 @@ final class MattersController extends Controller
         $roles = Auth::roleCodes($viewer);
         $unitSlots = implode(',', array_fill(0, count($units), '?')) ?: 'NULL';
         $roleSlots = implode(',', array_fill(0, count($roles), '?')) ?: 'NULL';
-        return ["mt.applicant_id <> ? AND mt.status IN ('Submitted', 'InReview') AND EXISTS (
+        return ["mt.applicant_id <> ? AND ((mt.status IN ('Submitted', 'InReview') AND EXISTS (
             SELECT 1 FROM matter_steps s WHERE s.matter_id = mt.id AND s.\"order\" = mt.current_step AND s.decision = 'Pending'
-            AND ((COALESCE(s.role_code, '') = '' AND s.org_unit_id IN ({$unitSlots})) OR s.role_code IN ({$roleSlots})))",
-            [$viewer, ...$units, ...$roles]];
+            AND ((COALESCE(s.role_code, '') = '' AND s.org_unit_id IN ({$unitSlots})) OR s.role_code IN ({$roleSlots}))))
+            OR (mt.org_unit_id IN ({$unitSlots}) AND (mt.status='Approved' OR EXISTS
+            (SELECT 1 FROM fee_cases f WHERE f.matter_id=mt.id AND f.status='Pending'))))",
+            [$viewer, ...$units, ...$roles, ...$units]];
     }
 
     private function canAccess(array $matter, array $member): bool
     {
-        if (Auth::isAdmin((int) $member['id'])) return true;
+        if (Auth::isFounder((int) $member['id'])) return true;
         if ((int) $matter['applicant_id'] === (int) $member['id']) return true;
         if ($matter['org_unit_id'] && Auth::canManage((int) $member['id'], (int) $matter['org_unit_id'])) return true;
         if ($this->canApprove($matter, $member)) return true;
@@ -621,7 +663,7 @@ final class MattersController extends Controller
     {
         // 有审批链的事项必须逐环批完；即办事项在受理时已被置为 Approved。
         if ($matter['status'] !== 'Approved') return false;
-        return Auth::isAdmin((int) $member['id']) || Auth::canManage((int) $member['id'], (int) $matter['org_unit_id']);
+        return $member['id'] !== $matter['applicant_id'] && $this->canManageOrFounder($member['id'], $matter['org_unit_id']);
     }
 
     /**

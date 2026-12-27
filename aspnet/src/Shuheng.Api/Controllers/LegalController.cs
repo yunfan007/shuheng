@@ -47,8 +47,10 @@ public sealed class LegalController(
         var query = db.LegalDocuments.AsNoTracking().Include(d => d.IssuingOrgUnit).AsQueryable();
 
         if (!canReadDrafts)
+            // 已废止文本仍是公开历史制度；只有草稿必须隔离，避免列表与详情/条文检索出现可见性漂移。
             query = query.Where(d => d.Status == LegalDocumentStatus.Published ||
-                                     d.Status == LegalDocumentStatus.Suspended);
+                                     d.Status == LegalDocumentStatus.Suspended ||
+                                     d.Status == LegalDocumentStatus.Repealed);
         if (!string.IsNullOrWhiteSpace(kind) && Enum.TryParse<LegalDocumentKind>(kind, true, out var parsed))
             query = query.Where(d => d.Kind == parsed);
         if (!includeRepealed)
@@ -84,7 +86,7 @@ public sealed class LegalController(
             .FirstOrDefaultAsync(d => d.Id == id, ct)
             ?? throw new KeyNotFoundException("文书不存在。");
         var member = await context.RequireMemberAsync(ct);
-        if (document.Status is not (LegalDocumentStatus.Published or LegalDocumentStatus.Suspended) &&
+        if (document.Status is not (LegalDocumentStatus.Published or LegalDocumentStatus.Suspended or LegalDocumentStatus.Repealed) &&
             !await context.IsAdministrativeAsync(member.Id, ct))
             throw new UnauthorizedAccessException("该制度尚未公布。");
 
@@ -132,7 +134,7 @@ public sealed class LegalController(
         var documentStatus = await db.LegalDocuments.AsNoTracking()
             .Where(d => d.Id == id).Select(d => (LegalDocumentStatus?)d.Status).FirstOrDefaultAsync(ct);
         if (documentStatus is null) throw new KeyNotFoundException("文书不存在。");
-        if (documentStatus is not (LegalDocumentStatus.Published or LegalDocumentStatus.Suspended) &&
+        if (documentStatus is not (LegalDocumentStatus.Published or LegalDocumentStatus.Suspended or LegalDocumentStatus.Repealed) &&
             !await context.IsAdministrativeAsync(member.Id, ct))
             throw new UnauthorizedAccessException("该制度尚未公布。");
 
@@ -173,7 +175,8 @@ public sealed class LegalController(
         var query = db.LegalArticles.AsNoTracking().Include(a => a.Document).AsQueryable();
         if (!canReadDrafts)
             query = query.Where(a => a.Document!.Status == LegalDocumentStatus.Published ||
-                                     a.Document.Status == LegalDocumentStatus.Suspended);
+                                     a.Document.Status == LegalDocumentStatus.Suspended ||
+                                     a.Document.Status == LegalDocumentStatus.Repealed);
         if (documentId is not null) query = query.Where(a => a.DocumentId == documentId);
 
         var digits = new string(q.Where(char.IsDigit).ToArray());
@@ -437,4 +440,3 @@ public sealed class LegalController(
         return Ok(new { ok = true });
     }
 }
-

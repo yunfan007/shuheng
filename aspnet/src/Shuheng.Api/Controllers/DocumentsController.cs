@@ -37,6 +37,14 @@ public sealed class DocumentsController(
     FileStorage storage,
     SequenceService sequence) : ApiControllerBase
 {
+    // 与 PHP 版 Support::UPLOAD_EXTENSIONS 保持同一白名单，避免通过网页可执行类型上传。
+    private static readonly HashSet<string> AllowedUploadExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md",
+        "png", "jpg", "jpeg", "gif", "webp", "svg", "zip", "7z", "tex",
+        "csv", "json", "html", "htm"
+    };
+
     /// <summary>
     /// 文书：分页查询列表，按调用者权限收敛可见范围。
     /// </summary>
@@ -95,8 +103,11 @@ public sealed class DocumentsController(
 
         var isAdmin = await context.IsAdministrativeAsync(member.Id, ct);
         var managed = await hierarchy.ManagedScopeAsync(member.Id, ct);
+        var isStampAuthority = await context.IsBureauAsync(member.Id, ct);
         if (!CanRead(document, member.Id, isAdmin, managed, member.OrgUnitId))
             throw new UnauthorizedAccessException("无权查阅该文书。");
+
+        var canViewSecurity = isAdmin || document.UploaderId == member.Id || managed.Contains(document.OwnerOrgUnitId);
 
         db.DocumentAccessLogs.Add(new DocumentAccessLog
         {
@@ -107,8 +118,13 @@ public sealed class DocumentsController(
         return Ok(new
         {
             document.Id, document.Code, document.Title, document.Category, document.Classification,
-            document.Status, document.Visibility, document.VisibleOrgUnitIds, document.VisibleMemberIds,
-            document.FileName, document.FileSize, document.ContentHash, document.Version,
+            document.Status, document.Visibility,
+            // 可见名单、哈希与内部文件信息只向文书管理者返回；普通被授权阅读者不应据此枚举 ACL。
+            visibleOrgUnitIds = canViewSecurity ? document.VisibleOrgUnitIds : null,
+            visibleMemberIds = canViewSecurity ? document.VisibleMemberIds : null,
+            document.FileName, document.FileSize,
+            contentHash = canViewSecurity ? document.ContentHash : null,
+            document.Version,
             document.Description, document.CreatedAt, document.UpdatedAt, document.EffectiveAt,
             document.RetentionUntil,
             ownerOrgUnit = document.OwnerOrgUnit?.Name,
@@ -116,10 +132,14 @@ public sealed class DocumentsController(
             uploader = document.Uploader?.DisplayName,
             canEdit = isAdmin || document.UploaderId == member.Id || managed.Contains(document.OwnerOrgUnitId),
             canStamp = document.Status is not (DocumentStatus.Revoked or DocumentStatus.Archived) &&
-                       (isAdmin || managed.Contains(document.OwnerOrgUnitId)),
+                       isStampAuthority,
             stamps = document.Stamps.Select(s => new
             {
-                s.Id, s.StampName, s.PosX, s.PosY, s.Page, s.AppliedByMemberId, s.Signature, s.CreatedAt
+                s.Id, s.StampName, s.PosX, s.PosY, s.Page,
+                appliedByMemberId = canViewSecurity ? s.AppliedByMemberId : (int?)null,
+                // 当前只支持线下用印登记；不返回任何自填签名，也不冒称已完成电子验签。
+                signatureVerified = false,
+                s.CreatedAt
             })
         });
     }
@@ -139,6 +159,9 @@ public sealed class DocumentsController(
         if (member.Status != MemberStatus.Active) throw new DomainRuleException("仅现任会员可提交文书。");
         if (file is null || file.Length == 0) throw new DomainRuleException("请选择要上传的文件。");
         if (string.IsNullOrWhiteSpace(title)) throw new DomainRuleException("文书标题不可为空。");
+        var extension = Path.GetExtension(file.FileName).TrimStart('.').ToLowerInvariant();
+        if (!AllowedUploadExtensions.Contains(extension))
+            throw new DomainRuleException("不支持该文件类型。");
 
         var ownerOrgUnit = ownerOrgUnitId ?? member.OrgUnitId
                            ?? throw new DomainRuleException("请指定文书所属机关。");
@@ -332,13 +355,15 @@ public sealed class DocumentsController(
         var document = await db.Documents.FirstOrDefaultAsync(d => d.Id == id, ct)
                        ?? throw new KeyNotFoundException("文书不存在。");
 
-        // 依纲要「印章与文书」章：用印须由所属机关管理员办理，并留签核痕迹。
-        var allowed = await context.CanManageAsync(member.Id, document.OwnerOrgUnitId, ct);
-        if (!allowed) throw new UnauthorizedAccessException("用印须由文书所属机关管理员办理。");
+        // 当前未接入机关电子签章验签流程。为防止任意管理员凭自填文本冒称签章，
+        // 仅允许既有中央工作局受控授权（会长/副会长）登记“线下用印”，并明确不代表已验签。
+        if (!await context.IsBureauAsync(member.Id, ct))
+            throw new UnauthorizedAccessException("用印登记须由会长或副会长等受控授权办理。");
         if (document.Status is DocumentStatus.Revoked or DocumentStatus.Archived)
             throw new DomainRuleException("已撤销或已归档的文书不得用印。");
         if (string.IsNullOrWhiteSpace(request.StampName)) throw new DomainRuleException("印章名称不可为空。");
-        if (string.IsNullOrWhiteSpace(request.Signature)) throw new DomainRuleException("用印必须同时提交承办人的电子签名。");
+        if (!string.IsNullOrWhiteSpace(request.Signature))
+            throw new DomainRuleException("当前仅支持线下用印登记，不接受自填签名；电子签章验签尚未接入。");
 
         var stamp = new DocumentStamp
         {
@@ -348,7 +373,8 @@ public sealed class DocumentsController(
             PosY = request.PosY,
             Page = request.Page <= 0 ? 1 : request.Page,
             AppliedByMemberId = member.Id,
-            Signature = request.Signature.Trim(),
+            // 保留字段以兼容旧库，但线下登记不得写入自填签名。
+            Signature = "",
             CreatedAt = DateTime.UtcNow
         };
 
@@ -358,10 +384,11 @@ public sealed class DocumentsController(
         document.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
 
-        await audit.WriteAsync(member.Id, "文书用印", "document",
-            $"{document.Code} 加盖「{stamp.StampName}」于第 {stamp.Page} 页", ClientIp, ClientAgent, ct);
+        await audit.WriteAsync(member.Id, "文书线下用印登记", "document",
+            $"{document.Code} 加盖「{stamp.StampName}」于第 {stamp.Page} 页（未进行电子签章验签）",
+            ClientIp, ClientAgent, ct);
 
-        return Ok(new { stamp.Id });
+        return Ok(new { stamp.Id, mode = "OfflineStampRegistration", electronicSignatureVerified = false });
     }
 
     /// <summary>
@@ -464,5 +491,4 @@ public sealed class DocumentsController(
         return parsed;
     }
 }
-
 

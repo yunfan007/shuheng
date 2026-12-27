@@ -223,7 +223,8 @@ public sealed class JudicialController(
             request.SuspensionDays, request.Confiscation);
         var c = new DisciplineCase
         {
-            Code = $"J-{year}-{code}",
+            // SequenceService 已返回完整的「J-年份-流水号」，不可再次拼接前缀。
+            Code = code,
             Type = request.Type,
             SubjectMemberId = subject.Id,
             ComplainantId = member.Id,
@@ -365,8 +366,13 @@ public sealed class JudicialController(
     {
         var actor = await context.RequireProsecutorAsync(ct);
         var c = await LoadCaseAsync(id, ct);
-        if (c.Status is not (DisciplineStatus.Filed or DisciplineStatus.PreliminaryReview or DisciplineStatus.Accepted))
-            throw new DomainRuleException("当前状态不能提起公诉。");
+        // 起诉书是受理后的独立阶段：不能从已立案状态直接跳过受理，也不能重复覆盖既有起诉书。
+        if (c.Status != DisciplineStatus.Accepted)
+            throw new DomainRuleException("仅已受理案件可以提起公诉。");
+        if (c.SubjectMemberId == actor.Id || c.ComplainantId == actor.Id || c.InvestigatorId == actor.Id)
+            throw new UnauthorizedAccessException("被诉人、举报人与调查人不得担任本案公诉人。");
+        if (request.ProsecutorId is not null && request.ProsecutorId != actor.Id)
+            throw new UnauthorizedAccessException("起诉书公诉人必须是当前登录的公诉人。");
         if (string.IsNullOrWhiteSpace(request.Charges))
             throw new DomainRuleException("起诉书须载明指控事实。");
         if (c.Panel.Count == 0)
@@ -403,6 +409,10 @@ public sealed class JudicialController(
     {
         var actor = await context.RequireJudicialAsync(ct);
         var c = await LoadCaseAsync(id, ct);
+        if (c.Status is DisciplineStatus.Closed or DisciplineStatus.Pardoned or DisciplineStatus.Rejected)
+            throw new DomainRuleException("案件已终结，不能追加送达记录。");
+        if (c.SubjectMemberId == actor.Id || c.ComplainantId == actor.Id || c.InvestigatorId == actor.Id)
+            throw new UnauthorizedAccessException("案件当事人、举报人与调查人不得办理本案送达。");
         if (string.IsNullOrWhiteSpace(request.DocType)) throw new DomainRuleException("须载明送达文书种类。");
         var record = new JudicialServiceRecord
         {
@@ -426,8 +436,13 @@ public sealed class JudicialController(
         var judicial = await context.IsJudicialAsync(member.Id, ct);
         if (!judicial && member.Id != c.SubjectMemberId && member.Id != c.ComplainantId)
             throw new UnauthorizedAccessException("仅当事人、举报人或司法人员可以提交证据。");
-        if (c.Status is DisciplineStatus.Closed or DisciplineStatus.Pardoned)
-            throw new DomainRuleException("案件已终结，不能再提交证据。");
+        if (c.Status is DisciplineStatus.Closed or DisciplineStatus.Pardoned or DisciplineStatus.Rejected or DisciplineStatus.Executing)
+            throw new DomainRuleException("当前案件阶段不能再提交证据。");
+        // 判决后仅再审卷宗可补充证据；执行、上诉与结案阶段不得悄然改写原审事实基础。
+        if (c.JudgmentAt is not null && c.Status != DisciplineStatus.Retrial)
+            throw new DomainRuleException("判决已经作成；如发现新证据，请先依再审程序启动后再提交。");
+        if (c.Panel.Any(p => p.MemberId == member.Id && p.IsRecused))
+            throw new UnauthorizedAccessException("已回避的审判人员不得接收或补充本案证据。");
         if (string.IsNullOrWhiteSpace(request.Title)) throw new DomainRuleException("须载明证据名称。");
 
         var no = request.ExhibitNo;
@@ -455,8 +470,23 @@ public sealed class JudicialController(
         CancellationToken ct)
     {
         var actor = await context.RequireJudicialAsync(ct);
-        var evidence = await db.JudicialEvidence.FirstOrDefaultAsync(e => e.Id == evidenceId && e.CaseId == id, ct)
+        var c = await LoadCaseAsync(id, ct);
+        if (c.Status is DisciplineStatus.Closed or DisciplineStatus.Pardoned or DisciplineStatus.Rejected or DisciplineStatus.Executing)
+            throw new DomainRuleException("当前案件阶段不能修改证据采信状态。");
+        if (c.JudgmentAt is not null && c.Status != DisciplineStatus.Retrial)
+            throw new DomainRuleException("判决已经作成；原审证据不得再修改。");
+        if (c.SubjectMemberId == actor.Id || c.ComplainantId == actor.Id || c.InvestigatorId == actor.Id ||
+            c.Panel.Any(p => p.MemberId == actor.Id && p.IsRecused))
+            throw new UnauthorizedAccessException("案件当事人、举报人、调查人或已回避人员不得质证本案证据。");
+        var evidence = c.EvidenceItems.FirstOrDefault(e => e.Id == evidenceId)
                        ?? throw new KeyNotFoundException("证据不存在。");
+        if (c.Status == DisciplineStatus.Retrial)
+        {
+            var retrialStartedAt = LatestRetrialStart(c)
+                                   ?? throw new DomainRuleException("再审卷宗尚未登记，不能修改证据。");
+            if (WasInLatestRetrialSnapshot(c, "evidence", evidence.Id) || evidence.CollectedAt < retrialStartedAt)
+                throw new DomainRuleException("原审证据已经封存；再审如有新证据，请另行提交后质证。");
+        }
         evidence.Admissibility = request.Admissibility;
         evidence.ExaminationNote = request.Note ?? "";
         evidence.ExaminedAt = DateTime.UtcNow;
@@ -470,14 +500,20 @@ public sealed class JudicialController(
     {
         var actor = await context.RequireJudicialAsync(ct);
         var c = await LoadCaseAsync(id, ct);
-        if (c.Status is DisciplineStatus.Closed or DisciplineStatus.Pardoned or DisciplineStatus.Rejected)
+        if (c.Status is DisciplineStatus.Closed or DisciplineStatus.Pardoned or DisciplineStatus.Rejected or DisciplineStatus.Decided or DisciplineStatus.NoViolation or DisciplineStatus.Appealed or DisciplineStatus.Executing)
             throw new DomainRuleException("案件已终结，不能安排听证。");
+        if (c.SubjectMemberId == actor.Id || c.ComplainantId == actor.Id || c.InvestigatorId == actor.Id)
+            throw new UnauthorizedAccessException("案件当事人、举报人与调查人不得主持本案听证。");
+        if (c.JudgmentAt is not null)
+            throw new DomainRuleException("判决已经作成，不能追加原审听证。");
         if (request.HearingAt <= DateTime.UtcNow)
             throw new DomainRuleException("听证时间应晚于当前时间。");
 
         var hearing = new JudicialHearing
         {
-            CaseId = c.Id, ScheduledAt = request.HearingAt, IsPublic = request.IsPublic,
+            CaseId = c.Id, ScheduledAt = request.HearingAt,
+            // 涉及匿名举报时强制闭门；前端默认也是闭门，公开必须是有意识的例外。
+            IsPublic = request.IsPublic && !c.IsAnonymousComplainant,
             Participants = request.Participants ?? "", PresidedById = actor.Id
         };
         db.JudicialHearings.Add(hearing);
@@ -496,13 +532,33 @@ public sealed class JudicialController(
     public async Task<IActionResult> RecordHearing(int hearingId, HearingRecordRequest request, CancellationToken ct)
     {
         var actor = await context.RequireJudicialAsync(ct);
-        var hearing = await db.JudicialHearings.Include(h => h.Case)
+        var hearing = await db.JudicialHearings
                           .FirstOrDefaultAsync(h => h.Id == hearingId, ct)
                       ?? throw new KeyNotFoundException("听证不存在。");
+        // 必须从完整案卷加载 Events；仅 Include(h => h.Case) 会漏掉再审启动事件，导致新再审听证也被误判为未登记。
+        var hearingCase = await LoadCaseAsync(hearing.CaseId, ct);
+        hearing = hearingCase.Hearings.FirstOrDefault(h => h.Id == hearingId)
+                  ?? throw new KeyNotFoundException("听证不属于该案件。");
+        if (hearingCase.Status is DisciplineStatus.Closed or DisciplineStatus.Pardoned or DisciplineStatus.Rejected or DisciplineStatus.Decided or DisciplineStatus.NoViolation or DisciplineStatus.Appealed or DisciplineStatus.Executing)
+            throw new DomainRuleException("当前案件阶段不能补录听证笔录。");
+        if (hearingCase.SubjectMemberId == actor.Id || hearingCase.ComplainantId == actor.Id || hearingCase.InvestigatorId == actor.Id)
+            throw new UnauthorizedAccessException("案件当事人、举报人与调查人不得主持本案听证。");
+        if (hearingCase.Status == DisciplineStatus.Retrial)
+        {
+            var retrialStartedAt = LatestRetrialStart(hearingCase)
+                                   ?? throw new DomainRuleException("再审卷宗尚未登记，不能补录听证。");
+            if (WasInLatestRetrialSnapshot(hearingCase, "hearings", hearing.Id) || hearing.ScheduledAt < retrialStartedAt)
+                throw new DomainRuleException("原审听证笔录已经封存；再审请新建听证记录。");
+        }
+        if (hearing.SignedAt is not null)
+            throw new DomainRuleException("听证笔录已经签署，不能覆盖；如需更正请另行留痕。");
+        if (request.PresidedById is not null && request.PresidedById != actor.Id)
+            throw new UnauthorizedAccessException("听证主持人必须是当前登录人员。");
         hearing.HeldAt = request.HeldAt ?? DateTime.UtcNow;
-        hearing.PresidedById = request.PresidedById ?? hearing.PresidedById ?? actor.Id;
+        // 不接受客户端代填主持人，避免伪造签署人；匿名举报案件不得公开笔录。
+        hearing.PresidedById = actor.Id;
         hearing.Participants = request.Participants ?? hearing.Participants;
-        hearing.IsPublic = request.IsPublic;
+        hearing.IsPublic = request.IsPublic && !hearingCase.IsAnonymousComplainant;
         hearing.Transcript = request.Transcript ?? "";
         hearing.Statements = request.Statements ?? "";
         hearing.EvidenceNote = request.EvidenceNote ?? "";
@@ -510,7 +566,7 @@ public sealed class JudicialController(
         hearing.AbsentNote = request.AbsentNote ?? "";
         hearing.SignedById = actor.Id;
         hearing.SignedAt = DateTime.UtcNow;
-        if (hearing.Case is not null) hearing.Case.HearingAt = hearing.ScheduledAt;
+        hearingCase.HearingAt = hearing.ScheduledAt;
         await db.SaveChangesAsync(ct);
         await LogAsync(hearing.CaseId, "听证", "笔录", actor.Id, $"听证 {hearing.Id}", ct);
         return Ok(new { hearing.Id, hearing.HeldAt });
@@ -522,8 +578,21 @@ public sealed class JudicialController(
     {
         var actor = await context.RequireJudicialAsync(ct);
         var c = await LoadCaseAsync(id, ct);
-        if (c.Status is DisciplineStatus.Closed or DisciplineStatus.Pardoned or DisciplineStatus.Rejected)
-            throw new DomainRuleException("案件已终结。");
+        var isRetrial = c.Status == DisciplineStatus.Retrial;
+        var retrialAppeal = isRetrial
+            ? c.Appeals.Where(a => a.Kind == AppealKind.Retrial && a.Status == AppealStatus.Pending)
+                .OrderByDescending(a => a.Id).FirstOrDefault()
+            : null;
+        if (c.JudgmentAt is not null && !isRetrial)
+            throw new DomainRuleException("本案已经作成审判书，不得重复审判。");
+        if (isRetrial && retrialAppeal is null)
+            throw new DomainRuleException("再审尚未依法启动，不能直接重作审判书。");
+        if (c.Status is not (DisciplineStatus.Indicted or DisciplineStatus.Hearing or DisciplineStatus.Trial or DisciplineStatus.Retrial))
+            throw new DomainRuleException("须先完成受理、起诉书送达后，方可进入审判阶段。");
+        if (c.IndictmentServedAt is null)
+            throw new DomainRuleException("起诉书尚未送达，不能开始审判。");
+        if (c.EvidenceItems.Any(e => e.Admissibility == EvidenceAdmissibility.Pending))
+            throw new DomainRuleException("仍有证据未完成质证，不能开始审判。");
         if (c.Panel.Count == 0) throw new DomainRuleException("须先组成审判组织。");
         if (c.Panel.Any(p => p.IsRecused))
             throw new DomainRuleException("审判组织成员已回避，须重新组成审判组织。");
@@ -564,9 +633,9 @@ public sealed class JudicialController(
         // 两层都通过才认定违规。简单、一般程序没有裁决团，第二层自动视为通过。
         var judgePassed = JudicialRules.PanelPassed(judgeCount, judgeGuilty);
         var juryPassed = juryCount == 0 || juryGuilty * 2 > juryCount;
-        var passed = judgePassed && juryPassed;
+        var passed = judgePassed && juryPassed && c.EvidenceItems.Any(e => e.Admissibility == EvidenceAdmissibility.Admitted);
         var finalSanction = passed ? request.SanctionType : SanctionType.None;
-        var finalDecision = passed ? request.Decision : "证据不足或者表决未达法定多数，认定无违规。";
+        var finalDecision = passed ? request.Decision : "证据不足、未完成质证或者表决未达法定多数，认定无违规。";
 
         c.TrialStartedAt = request.StartedAt ?? DateTime.UtcNow;
         c.JudgmentAt = DateTime.UtcNow;
@@ -584,6 +653,20 @@ public sealed class JudicialController(
         c.GuaranteeRequired = passed && request.GuaranteeRequired;
         c.Status = passed ? DisciplineStatus.Decided : DisciplineStatus.NoViolation;
         c.DecidedAt = DateTime.UtcNow;
+        if (isRetrial)
+        {
+            retrialAppeal!.Status = AppealStatus.Accepted;
+            retrialAppeal.DecisionType = passed ? AppealDecisionType.Modify : AppealDecisionType.NoViolation;
+            retrialAppeal.Decision = "再审审判书已作成";
+            retrialAppeal.ReviewedByMemberId = actor.Id;
+            retrialAppeal.DecidedAt = c.DecidedAt;
+            c.IsPublished = false;
+            c.PublicSummary = "";
+            c.JudgmentPublishedAt = null;
+            c.AppealDeadline = null;
+            c.AppealWaived = false;
+            c.EffectiveAt = null;
+        }
         await db.SaveChangesAsync(ct);
         await LogAsync(c.Id, "审判", "审判书", actor.Id,
             $"{c.JudgmentNo}；审判小组 {judgeGuilty}/{judgeCount}，裁决团 {juryGuilty}/{juryCount}；结论 {finalSanction}", ct);
@@ -599,6 +682,10 @@ public sealed class JudicialController(
         var actor = await context.RequireJudicialAsync(ct);
         var c = await LoadCaseAsync(id, ct);
         if (c.JudgmentAt is null) throw new DomainRuleException("尚未作成审判书。");
+        if (c.Status is not (DisciplineStatus.Decided or DisciplineStatus.NoViolation))
+            throw new DomainRuleException("仅已作成且未进入后续程序的审判书可以公示。");
+        if (c.IsPublished)
+            throw new DomainRuleException("审判书已经公示，不能重复覆盖公示版本。");
         c.IsPublished = true;
         c.JudgmentPublishedAt = DateTime.UtcNow;
         c.AppealDeadline = JudicialRules.AppealDeadline(c.JudgmentPublishedAt.Value);
@@ -669,6 +756,9 @@ public sealed class JudicialController(
         if (string.IsNullOrWhiteSpace(request.Decision)) throw new DomainRuleException("须载明裁决理由。");
         if (appeal.Case is null) throw new KeyNotFoundException("案件不存在。");
         var c = appeal.Case;
+        if (c.SubjectMemberId == actor.Id || c.ComplainantId == actor.Id || c.InvestigatorId == actor.Id ||
+            c.ProsecutorId == actor.Id || c.Panel.Any(p => p.MemberId == actor.Id))
+            throw new UnauthorizedAccessException("原案当事人、调查人、公诉人或审判组织成员不得复核本案。");
 
         appeal.Status = request.DecisionType is AppealDecisionType.Uphold or AppealDecisionType.Modify
             ? AppealStatus.Accepted : AppealStatus.Rejected;
@@ -721,14 +811,76 @@ public sealed class JudicialController(
         var actor = await context.RequireBureauAsync(ct);
         var c = await LoadCaseAsync(id, ct);
         if (string.IsNullOrWhiteSpace(request.Grounds)) throw new DomainRuleException("须载明再审事由。");
-        if (c.Status is DisciplineStatus.Closed or DisciplineStatus.Pardoned)
-            throw new DomainRuleException("已终结案件须由中央工作局依职权决定是否再审。");
+        if (c.JudgmentAt is null)
+            throw new DomainRuleException("尚无生效审判书，不能启动再审。");
+        if (c.Appeals.Any(a => a.Status == AppealStatus.Pending))
+            throw new DomainRuleException("已有待处理的上诉或再审，不得重复启动。");
+        if (c.Status is not (DisciplineStatus.Decided or DisciplineStatus.NoViolation or DisciplineStatus.Appealed))
+            throw new DomainRuleException("仅已作成且尚未进入执行或结案的审判可以启动再审。");
+        if (c.Executions.Any(x => x.Status is ExecutionStatus.Pending or ExecutionStatus.Serving or ExecutionStatus.Objected))
+            throw new DomainRuleException("执行程序进行中，不能启动再审；应先依法处理执行异议。");
+
+        var snapshotAt = DateTime.UtcNow;
+        var originalSnapshot = JsonSerializer.Serialize(new
+        {
+            c.Status, c.JudgmentNo, c.JudgmentSummary, c.JudgmentReasoning, c.Decision, c.DecisionBasis,
+            c.SanctionType, c.FineAmount, c.SuspensionDays, c.Confiscation, c.UnwelcomeMonths,
+            c.GuaranteeRequired, c.TrialStartedAt, c.JudgmentAt, c.DecidedAt, c.IsPublished,
+            c.PublicSummary, c.JudgmentPublishedAt, c.AppealDeadline, c.AppealWaived, c.EffectiveAt,
+            panel = c.Panel.Select(p => new { p.Id, p.MemberId, p.Role, p.Vote, p.Opinion, p.IsRecused }),
+            evidence = c.EvidenceItems.Select(e => new
+            {
+                e.Id, e.ExhibitNo, e.Type, e.Title, e.Source, e.Description, e.FilePath, e.Hash,
+                e.CollectedById, e.CollectedAt, e.Admissibility, e.ExaminationNote, e.ExaminedAt, e.IsSealed
+            }),
+            hearings = c.Hearings.Select(h => new
+            {
+                h.Id, h.ScheduledAt, h.HeldAt, h.PresidedById, h.Participants, h.IsPublic,
+                h.Transcript, h.Statements, h.EvidenceNote, h.FinalStatement, h.AbsentNote,
+                h.SignedById, h.SignedAt
+            })
+        });
+        db.JudicialEvents.Add(new JudicialEvent
+        {
+            CaseId = c.Id, Stage = "再审", Action = "原审记录快照", ActorId = actor.Id,
+            Detail = originalSnapshot, CreatedAt = snapshotAt
+        });
         db.Appeals.Add(new Appeal
         {
             CaseId = c.Id, MemberId = c.SubjectMemberId, Kind = AppealKind.Retrial,
             Content = request.Grounds, Grounds = request.Grounds, OriginalDecision = c.Decision,
-            Status = AppealStatus.Pending, FiledAt = DateTime.UtcNow, Deadline = DateTime.UtcNow.AddDays(15)
+            Status = AppealStatus.Pending, FiledAt = snapshotAt, Deadline = snapshotAt.AddDays(15)
         });
+        // 清空当前审判版本，避免再审期间继续暴露或沿用旧判决的生效/公示状态；原审内容已在上方快照中封存。
+        c.TrialStartedAt = null;
+        c.JudgmentAt = null;
+        c.DecidedAt = null;
+        c.JudgmentNo = "";
+        c.JudgmentSummary = "";
+        c.JudgmentReasoning = "";
+        c.Decision = "";
+        c.DecisionBasis = "";
+        c.SanctionType = SanctionType.None;
+        c.FineAmount = 0;
+        c.SuspensionDays = 0;
+        c.Confiscation = false;
+        c.UnwelcomeMonths = 0;
+        c.GuaranteeRequired = false;
+        c.IsPublished = false;
+        c.PublicSummary = "";
+        c.JudgmentPublishedAt = null;
+        c.AppealDeadline = null;
+        c.AppealWaived = false;
+        c.EffectiveAt = null;
+        c.ExecutionStartedAt = null;
+        c.ExecutionCompletedAt = null;
+        c.ClosedAt = null;
+        foreach (var panel in c.Panel)
+        {
+            // 原审表决已在快照封存；新审不得沿用旧票。
+            panel.Vote = "";
+            panel.Opinion = "";
+        }
         c.Status = DisciplineStatus.Retrial;
         await db.SaveChangesAsync(ct);
         await LogAsync(c.Id, "再审", "启动", actor.Id, request.Grounds, ct);
@@ -851,11 +1003,15 @@ public sealed class JudicialController(
                             .FirstOrDefaultAsync(o => o.Id == objectionId, ct)
                         ?? throw new KeyNotFoundException("执行异议不存在。");
         if (objection.Status != "Pending") throw new DomainRuleException("异议已处理。");
+        if (string.IsNullOrWhiteSpace(request.Decision)) throw new DomainRuleException("须载明异议裁决。");
         objection.Status = request.Sustained ? "Sustained" : "Dismissed";
         objection.Decision = request.Decision;
         objection.DecidedById = actor.Id;
         objection.DecidedAt = DateTime.UtcNow;
         var execution = objection.Execution;
+        if (execution?.Case is not null && (execution.Case.SubjectMemberId == actor.Id ||
+            execution.Case.ComplainantId == actor.Id || execution.Case.InvestigatorId == actor.Id))
+            throw new UnauthorizedAccessException("案件当事人、举报人与调查人不得裁决执行异议。");
         if (execution is not null)
         {
             execution.Status = request.Sustained ? ExecutionStatus.Corrected : ExecutionStatus.Serving;
@@ -880,6 +1036,8 @@ public sealed class JudicialController(
     {
         var actor = await context.RequireBureauAsync(ct);
         var c = await LoadCaseAsync(id, ct);
+        if (c.Status is not (DisciplineStatus.Decided or DisciplineStatus.Executing) || c.SanctionType == SanctionType.None)
+            throw new DomainRuleException("仅有处罚内容且已经作成决定的案件可以赦免。");
         if (c.SubjectMemberId == actor.Id)
             throw new DomainRuleException("不得赦免自身案件。");
         if (c.Appeals.Any(a => a.Status == AppealStatus.Pending))
@@ -927,6 +1085,34 @@ public sealed class JudicialController(
     }
 
     // ── 内部工具 ──────────────────────────────────────────────
+
+    private static DateTime? LatestRetrialStart(DisciplineCase c) =>
+        c.Events.Where(e => e.Stage == "再审" && e.Action == "启动")
+            .OrderByDescending(e => e.CreatedAt)
+            .Select(e => (DateTime?)e.CreatedAt)
+            .FirstOrDefault();
+
+    private static bool WasInLatestRetrialSnapshot(DisciplineCase c, string collectionName, int recordId)
+    {
+        var detail = c.Events.Where(e => e.Stage == "再审" && e.Action == "原审记录快照")
+            .OrderByDescending(e => e.CreatedAt)
+            .Select(e => e.Detail)
+            .FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(detail)) return false;
+        try
+        {
+            using var document = JsonDocument.Parse(detail);
+            if (!document.RootElement.TryGetProperty(collectionName, out var collection) ||
+                collection.ValueKind != JsonValueKind.Array)
+                return false;
+            return collection.EnumerateArray().Any(item =>
+                item.TryGetProperty("Id", out var id) && id.TryGetInt32(out var value) && value == recordId);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>
     /// 公示后二十四小时内未明确拒绝上诉的，视为提起上诉。
@@ -1075,4 +1261,3 @@ public sealed class JudicialController(
         await db.SaveChangesAsync(ct);
     }
 }
-

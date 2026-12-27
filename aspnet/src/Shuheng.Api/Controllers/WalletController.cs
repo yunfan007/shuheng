@@ -46,12 +46,20 @@ public sealed class WalletController(ShuhengDbContext db, MemberContext context,
     {
         var member = await ActiveAsync(ct);
         var (skip, take, current, size) = Paging.Normalize(page, pageSize);
-        var query = db.WalletEntries.AsNoTracking().Where(e => e.MemberId == member.Id);
-        var total = await query.CountAsync(ct);
-        var rows = await query.OrderByDescending(e => e.Id).Skip(skip).Take(take).Select(e => new
+        // 负编号区分冲正与原交易；分页前合并，避免退费分录漏到下一页或覆盖原扣款。
+        var entries = db.WalletEntries.AsNoTracking().Where(e => e.MemberId == member.Id).Select(e => new
         {
             e.Id, e.AmountCents, e.BalanceCents, e.CardId, e.MatterId, e.ReceiptNo, e.CreatedAt
-        }).ToListAsync(ct);
+        });
+        var refunds = db.FeeCases.AsNoTracking().Where(f => f.ApplicantId == member.Id && f.BalanceCents != null &&
+            f.Status == "Approved" && f.Kind == "Refund").Select(f => new
+        {
+            Id = -f.Id, f.AmountCents, BalanceCents = f.BalanceCents!.Value, CardId = (int?)null,
+            MatterId = (int?)f.MatterId, ReceiptNo = f.Voucher, CreatedAt = f.DecidedAt!.Value
+        });
+        var query = entries.Concat(refunds);
+        var total = await query.CountAsync(ct);
+        var rows = await query.OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id).Skip(skip).Take(take).ToListAsync(ct);
         return Ok(new PagedResult<object>(rows, total, current, size));
     }
 

@@ -231,7 +231,7 @@ onMounted(async () => {
           <div class="col-md-2"><input v-model="stampForm.posX" type="number" class="form-control form-control-sm" placeholder="X" /></div>
           <div class="col-md-2"><input v-model="stampForm.posY" type="number" class="form-control form-control-sm" placeholder="Y" /></div>
           <div class="col-md-2"><input v-model="stampForm.page" type="number" min="1" class="form-control form-control-sm" placeholder="页" /></div>
-          <div class="col-12"><input v-model="stampForm.signature" class="form-control form-control-sm" placeholder="签名（可选，ASCII armored）" /></div>
+          <div class="col-12 small text-warning">当前仅登记线下用印；系统未接入电子签章验签，不接受自填签名，也不会将其标记为已验证。</div>
         </div>
         <div class="d-flex justify-content-between mt-2">
           <a class="btn btn-sm btn-outline-primary" :href="`/api/documents/${detail.id}/download`">下载</a>
@@ -266,4 +266,3 @@ onMounted(async () => {
     </div>
   </AppModal>
 </template>
-

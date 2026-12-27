@@ -32,9 +32,14 @@ final class WalletController extends Controller
     {
         $id = $this->activeId();
         [$page, $size, $offset] = Support::page($this->app->request->int('page', 1), $this->app->request->int('pageSize', 20));
-        $rows = Db::all('SELECT id, amount_cents, balance_cents, card_id, matter_id, receipt_no, created_at
-            FROM wallet_entries WHERE member_id = ? ORDER BY id DESC LIMIT ? OFFSET ?', [$id, $size, $offset]);
-        return $this->paged($rows, Db::count('wallet_entries', 'member_id = ?', [$id]), $page, $size);
+        // 冲正分录在决定时生成，不改写原始流水。两类记录合并后再分页，负编号对应退费申请。
+        $filter = "applicant_id=? AND kind='Refund' AND status='Approved' AND balance_cents IS NOT NULL";
+        $rows = Db::all("SELECT id, amount_cents, balance_cents, card_id, matter_id, receipt_no, created_at
+            FROM wallet_entries WHERE member_id = ? UNION ALL
+            SELECT -id, amount_cents, balance_cents, NULL, matter_id, voucher, decided_at FROM fee_cases WHERE {$filter}
+            ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?", [$id, $id, $size, $offset]);
+        $total = Db::count('wallet_entries', 'member_id = ?', [$id]) + Db::count('fee_cases', $filter, [$id]);
+        return $this->paged($rows, $total, $page, $size);
     }
 
     /**
@@ -163,25 +168,16 @@ final class WalletController extends Controller
     /**
      * 与 ASP.NET 的 wallet-redeem 策略对齐：同一登录会员每分钟最多 20 次兑换尝试。
      * 无论卡密格式是否正确都先计数，避免通过大量猜测探测有效卡密；
-     * 令牌桶保存在服务端会话里，不使用客户端可伪造的 IP 头。
+     * 计数独立提交，不能随兑换失败回滚；固定窗口由数据库在同一语句内原子重置。
      */
     private function throttleRedeem(int $memberId): void
     {
         $now = time();
-        $windows = $_SESSION['wallet_redeem_windows'] ?? [];
-        if (!is_array($windows)) $windows = [];
-        // 按会员编号分桶：同一浏览器登出后换号登录，旧账号的计数不会影响新账号。
-        $window = $windows[$memberId] ?? [];
-        if (!is_array($window)) $window = [];
-        $window = array_values(array_filter($window, static fn ($at) => is_int($at) && $at > $now - 60));
-        if (count($window) >= 20) {
-            $windows[$memberId] = $window;
-            $_SESSION['wallet_redeem_windows'] = $windows;
-            $retryAfter = max(1, min(60, (int) min($window) + 60 - $now));
-            throw new RateLimitException('卡密兑换尝试过于频繁，请稍后再试。', $retryAfter);
-        }
-        $window[] = $now;
-        $windows[$memberId] = $window;
-        $_SESSION['wallet_redeem_windows'] = $windows;
+        $row = Db::one('INSERT INTO wallet_redeem_limits(member_id, attempts, reset_at) VALUES (?, 1, ?)
+            ON CONFLICT(member_id) DO UPDATE SET
+              attempts = CASE WHEN reset_at <= ? THEN 1 ELSE MIN(attempts + 1, 21) END,
+              reset_at = CASE WHEN reset_at <= ? THEN excluded.reset_at ELSE reset_at END
+            RETURNING attempts, reset_at', [$memberId, $now + 60, $now, $now]);
+        if ($row['attempts'] > 20) throw new RateLimitException('卡密兑换尝试过于频繁，请稍后再试。', max(1, $row['reset_at'] - $now));
     }
 }

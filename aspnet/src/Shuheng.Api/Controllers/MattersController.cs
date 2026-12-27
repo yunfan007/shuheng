@@ -21,9 +21,9 @@ public sealed record MatterTypeRequest(
     string Code, string Name, string Category, string? Description, string? FormSchema,
     string NumberPrefix, int SlaDays, string ApprovalMode, string? ApproverRoleCode,
     decimal FeeAmount, string? FeeNote, string? CertificatePrefix, bool RequiresAttachment,
-    bool IsActive, int SortOrder);
+    bool IsActive, int SortOrder, string? FeeKind = null);
 
-public sealed record SubmitMatterRequest(int TypeId, int OrgUnitId, string? Title, string? FormData);
+public sealed record SubmitMatterRequest(int TypeId, int OrgUnitId, string? Title, string? FormData, int? NoticeId = null);
 
 public sealed record MatterDecisionRequest(bool Approve, string? Remark);
 
@@ -38,7 +38,7 @@ public sealed record MatterCommentRequest(string? Content);
 /// <summary>
 /// 通用事项引擎。以 MatterType 配置表单、审批链、时限、收费、出证与归档；支持机关审批、职务审批、自动通过、CSV 导出、附件、留言和办结出证。所有详情按申请人、办理机关和管辖范围收敛。
 /// </summary>
-public sealed class MattersController(
+public sealed partial class MattersController(
     ShuhengDbContext db,
     MemberContext context,
     OrgHierarchyService hierarchy,
@@ -63,7 +63,8 @@ public sealed class MattersController(
                 t.Id, t.Code, t.Name, t.Category, t.Description, t.FormSchema, t.NumberPrefix,
                 t.SlaDays, t.ApprovalMode, t.ApproverRoleCode, t.FeeAmount, t.FeeNote,
                 t.CertificatePrefix, t.RequiresAttachment, t.IsActive, t.SortOrder,
-                matterCount = t.Matters.Count
+                matterCount = t.Matters.Count,
+                feeNotice = db.FeeNotices.Where(n => n.TypeId == t.Id).OrderByDescending(n => n.Id).FirstOrDefault()
             })
             .ToListAsync(ct);
 
@@ -94,11 +95,14 @@ public sealed class MattersController(
         if (await db.MatterTypes.AnyAsync(t => t.Code == request.Code.Trim(), ct))
             return BadRequest("事项代码已存在。");
 
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var type = new MatterType { CreatedAt = DateTime.UtcNow };
         Apply(type, request);
         db.MatterTypes.Add(type);
         await db.SaveChangesAsync(ct);
+        await PublishAsync(type, request.FeeKind, member.Id, false, ct);
         await audit.WriteAsync(member.Id, "matter.type.create", "matter", $"新增事项类型 {type.Code} {type.Name}", ct: ct);
+        await tx.CommitAsync(ct);
         return Ok(new { type.Id, type.Code, type.Name });
     }
 
@@ -109,6 +113,8 @@ public sealed class MattersController(
     public async Task<IActionResult> UpdateType(int id, [FromBody] MatterTypeRequest request, CancellationToken ct = default)
     {
         var member = await context.RequireAdministrativeAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await db.MatterTypes.Where(t => t.Id == id).ExecuteUpdateAsync(u => u.SetProperty(t => t.SortOrder, t => t.SortOrder), ct);
         var type = await db.MatterTypes.FirstOrDefaultAsync(t => t.Id == id, ct);
         if (type is null) return NotFound();
 
@@ -118,9 +124,11 @@ public sealed class MattersController(
         if (await db.MatterTypes.AnyAsync(t => t.Code == request.Code.Trim() && t.Id != id, ct))
             return BadRequest("事项代码已被其它类型占用。");
 
+        var wasPaidType = type.FeeAmount > 0;
         Apply(type, request);
-        await db.SaveChangesAsync(ct);
+        await PublishAsync(type, request.FeeKind, member.Id, wasPaidType, ct);
         await audit.WriteAsync(member.Id, "matter.type.update", "matter", $"修改事项类型 {type.Code}", ct: ct);
+        await tx.CommitAsync(ct);
         return Ok(new { type.Id, type.Code, type.Name });
     }
 
@@ -208,11 +216,13 @@ public sealed class MattersController(
         if (scope.Equals("inbox", StringComparison.OrdinalIgnoreCase))
         {
             if (!isAdmin && myRoleCodes.Count == 0) return Ok(new PagedResult<object>([], 0, page, pageSize));
-            query = query.Where(m => (m.Status == MatterStatus.Submitted || m.Status == MatterStatus.InReview || m.Status == MatterStatus.Approved) &&
-                                     (isFounder || managed.Contains(m.OrgUnitId) ||
-                                      m.Steps.Any(s => s.Decision == ApprovalDecision.Pending &&
-                                                       ((s.OrgUnitId != null && managed.Contains(s.OrgUnitId.Value)) ||
-                                                        (s.RoleCode != null && myRoleCodes.Contains(s.RoleCode))))));
+            query = query.Where(m => m.ApplicantId != member.Id &&
+                (((m.Status == MatterStatus.Submitted || m.Status == MatterStatus.InReview) &&
+                  m.Steps.Any(s => s.Order == m.CurrentStep && s.Decision == ApprovalDecision.Pending &&
+                      (s.RoleCode != null ? myRoleCodes.Contains(s.RoleCode) : isFounder ||
+                          (s.OrgUnitId != null && managed.Contains(s.OrgUnitId.Value))))) ||
+                 ((isFounder || managed.Contains(m.OrgUnitId)) && (m.Status == MatterStatus.Approved ||
+                      db.FeeCases.Any(f => f.MatterId == m.Id && f.Status == "Pending")))));
         }
         else if (scope.Equals("all", StringComparison.OrdinalIgnoreCase))
         {
@@ -307,7 +317,8 @@ public sealed class MattersController(
     {
         var text = value ?? "";
         // 防止表格软件把单元格当公式执行。
-        if (text.Length > 0 && "=+-@".Contains(text[0])) text = "'" + text;
+        var trimmed = text.TrimStart();
+        if (trimmed.Length > 0 && "=+-@".Contains(trimmed[0])) text = "'" + text;
         return "\"" + text.Replace("\"", "\"\"") + "\"";
     }
 
@@ -355,10 +366,9 @@ public sealed class MattersController(
         {
             s.Id, s.Order, s.Decision, decisionLabel = Labels.Of(s.Decision),
             s.OrgUnitId, s.orgUnit, s.RoleCode, s.DecidedById, s.decidedBy, s.DecidedAt, s.Remark,
-            canDecide = s.Decision == ApprovalDecision.Pending &&
-                        (isFounder ||
-                         (s.OrgUnitId != null && managed.Contains(s.OrgUnitId.Value)) ||
-                         (s.RoleCode != null && myRoleCodes.Contains(s.RoleCode)))
+            canDecide = s.Decision == ApprovalDecision.Pending && s.Order == m.CurrentStep &&
+                        (s.RoleCode != null ? myRoleCodes.Contains(s.RoleCode) :
+                         isFounder || (s.OrgUnitId != null && managed.Contains(s.OrgUnitId.Value)))
         }).ToList();
 
         var attachments = await db.MatterAttachments.AsNoTracking()
@@ -381,9 +391,14 @@ public sealed class MattersController(
         var canApprove = m.Status is MatterStatus.Submitted or MatterStatus.InReview &&
                          (current?.canDecide ?? false) && m.ApplicantId != member.Id;
         var charge = await db.MatterCharges.AsNoTracking().SingleOrDefaultAsync(c => c.MatterId == id, ct);
-        var payable = m.Status == MatterStatus.Approved && m.FeeAmount > 0 &&
+        var feeCases = m.ApplicantId == member.Id || canManage
+            ? await db.FeeCases.AsNoTracking().Where(f => f.MatterId == id).OrderByDescending(f => f.Id).ToListAsync(ct) : [];
+        var pending = feeCases.FirstOrDefault(f => f.Status == "Pending");
+        var payable = pending == null && m.Status == MatterStatus.Approved && m.FeeAmount is > 0 and <= 50 &&
                       m.FeeStatus == MatterFeeStatus.Unpaid && m.ReceiptNo == null &&
-                      !string.IsNullOrWhiteSpace(charge?.Basis ?? m.Type!.FeeNote);
+                      !string.IsNullOrWhiteSpace(charge?.Basis);
+        var canDecideFee = pending != null && canManage && m.ApplicantId != member.Id &&
+            (pending.Kind != "Relief" || await context.IsBureauAsync(member.Id, ct));
 
         object? schema = null;
         object? form = null;
@@ -410,13 +425,15 @@ public sealed class MattersController(
                 m.Type.CertificatePrefix, m.Type.RequiresAttachment, m.Type.FormSchema
             },
             schema, form, steps, attachments, events,
-            canApprove, canManage,
+            canApprove, canManage, feeCases, canDecideFee,
+            canRequestFee = pending == null && charge != null && member.Status == MemberStatus.Active &&
+                m.ApplicantId == member.Id && m.Status is MatterStatus.Approved or MatterStatus.Completed or MatterStatus.Archived,
             canComment = true, // 详情已通过参与人校验，与留言、附件使用同一边界。
-            canComplete = m.Status == MatterStatus.Approved && canManage &&
+            canComplete = m.Status == MatterStatus.Approved && canManage && m.ApplicantId != member.Id && pending == null &&
                           (m.FeeAmount <= 0 || m.FeeStatus is MatterFeeStatus.Paid or MatterFeeStatus.Waived),
             canPay = payable && canManage && m.ApplicantId != member.Id,
             canPayWithWallet = payable && m.ApplicantId == member.Id && member.Status == MemberStatus.Active,
-            canCancel = m.ApplicantId == member.Id && m.FeeStatus != MatterFeeStatus.Paid &&
+            canCancel = pending == null && m.ApplicantId == member.Id && m.FeeStatus != MatterFeeStatus.Paid &&
                         m.Status is MatterStatus.Submitted or MatterStatus.InReview or MatterStatus.Approved,
             canArchive = m.Status is MatterStatus.Completed or MatterStatus.Rejected or MatterStatus.Cancelled
                          && m.ArchivedAt == null && canManage
@@ -471,13 +488,16 @@ public sealed class MattersController(
             OrgUnitId = orgUnit.Id,
             FormData = formData,
             SubmittedAt = now,
-            Deadline = type.SlaDays > 0 ? now.AddDays(type.SlaDays) : null,
+            Deadline = type.SlaDays > 0 ? WorkdayCalculator.AddWorkdays(now, type.SlaDays) : null,
             FeeAmount = type.FeeAmount,
             FeeStatus = type.FeeAmount > 0 ? MatterFeeStatus.Unpaid : MatterFeeStatus.NotRequired
         };
 
         // 流水号由独立连接发放，必须先取号再开写事务；事项、收费公示与审批链一同落库。
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        if (!await db.MatterTypes.AnyAsync(t => t.Id == type.Id && t.IsActive && t.FeeAmount == type.FeeAmount &&
+            t.ApprovalMode == type.ApprovalMode && t.FormSchema == type.FormSchema, ct)) return BadRequest("配置已变更，请刷新。");
+        if (charge != null) await CheckNoticeAsync(type, charge, formData, request.NoticeId, ct);
         await db.Matters.AddAsync(matter, ct);
         await db.SaveChangesAsync(ct);
         if (charge != null)
@@ -547,11 +567,10 @@ public sealed class MattersController(
         if (step is null) return BadRequest("没有待审批环节。");
 
         var isFounder = await context.IsFounderAsync(member.Id, ct);
-        var allowed = isFounder || (step.OrgUnitId is not null && managed.Contains(step.OrgUnitId.Value));
-        if (!allowed && step.RoleCode is not null)
-        {
-            allowed = await context.ActiveAppointments(member.Id).AnyAsync(a => a.Role!.Code == step.RoleCode, ct);
-        }
+        if (step.Order != matter.CurrentStep) return BadRequest("审批环节已变更，请刷新。");
+        var allowed = step.RoleCode is not null
+            ? await context.ActiveAppointments(member.Id).AnyAsync(a => a.Role!.Code == step.RoleCode, ct)
+            : isFounder || (step.OrgUnitId is not null && managed.Contains(step.OrgUnitId.Value));
         if (!allowed) return StatusCode(403, new { title = "无权操作", detail = "您不具该环节审批权。" });
 
         step.Decision = request.Approve ? ApprovalDecision.Approved : ApprovalDecision.Rejected;
@@ -620,6 +639,7 @@ public sealed class MattersController(
         var matter = await db.Matters.Include(m => m.Type).FirstOrDefaultAsync(m => m.Id == id, ct);
         if (matter is null) return NotFound();
         if (matter.Status != MatterStatus.Approved) return BadRequest("仅已批准事项可办结。");
+        if (matter.ApplicantId == member.Id) return Forbidden("申请人不得办结自己的事项。");
         if (matter.FeeAmount > 0 && matter.FeeStatus is not (MatterFeeStatus.Paid or MatterFeeStatus.Waived))
             return BadRequest("该事项尚欠费，须先登记收费。");
         if (matter.Type!.RequiresAttachment &&
@@ -634,6 +654,9 @@ public sealed class MattersController(
             ? await sequence.NextAsync(matter.Type.CertificatePrefix, DateTime.UtcNow.Year, ct)
             : null;
 
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await LockMatterAsync(id, ct);
+        if (await HasPendingAsync(id, ct)) return BadRequest("请先处理收费申请。");
         matter.Status = MatterStatus.Completed;
         matter.CompletedAt = DateTime.UtcNow;
         matter.Result = request.Result;
@@ -650,6 +673,7 @@ public sealed class MattersController(
         await notifier.SendAsync(matter.ApplicantId, $"事项已办结：{matter.Title}",
             $"{matter.Code} 已办结。{request.Result}", NotificationType.System, "matter", id, ct);
         await audit.WriteAsync(member.Id, "matter.complete", "matter", $"办结 {matter.Code}", ct: ct);
+        await tx.CommitAsync(ct);
 
         return Ok(new { matter.Status, matter.CertificateNo });
     }
@@ -689,14 +713,9 @@ public sealed class MattersController(
         if (matter.Status != MatterStatus.Approved || matter.FeeStatus != MatterFeeStatus.Unpaid || matter.ReceiptNo != null)
             return BadRequest("仅已批准且尚未缴费的事项可收款。");
         var amountCents = WalletPosting.ToCents(matter.FeeAmount);
-        // 升级前的未缴事项没有公示快照；仅补项目与依据，金额仍以当时的事项记录为准。
+        // 不得用升级后的新价目冒充历史申请时已经公示的依据。
         var charge = await db.MatterCharges.SingleOrDefaultAsync(c => c.MatterId == id, ct);
-        if (charge == null)
-        {
-            charge = NewCharge(matter.Type!, matter.OrgUnit!, matter.FeeAmount);
-            charge.MatterId = id;
-            db.MatterCharges.Add(charge);
-        }
+        if (charge == null) return BadRequest("缺少原收费快照，请按公示标准重新申请。");
         if (charge.AmountCents != amountCents || charge.PaidAt != null || charge.ReceiptNo != null ||
             string.IsNullOrWhiteSpace(charge.Basis)) return BadRequest("收费记录不一致，请联系办理机关核对。");
 
@@ -710,6 +729,7 @@ public sealed class MattersController(
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var now = DateTime.UtcNow;
+        await db.Members.Where(a => a.Id == matter.ApplicantId).ExecuteUpdateAsync(u => u.SetProperty(a => a.Status, a => a.Status), ct);
         // 先锁定唯一的未缴事项，防止并发线下登记、自助扣款或撤回。下游任一步失败均回滚。
         var changed = await db.Matters.Where(m => m.Id == id && m.ApplicantId == matter.ApplicantId &&
                 m.Status == MatterStatus.Approved && m.FeeStatus == MatterFeeStatus.Unpaid &&
@@ -717,6 +737,8 @@ public sealed class MattersController(
             .ExecuteUpdateAsync(u => u.SetProperty(m => m.FeeStatus, MatterFeeStatus.Paid)
                 .SetProperty(m => m.ReceiptNo, receiptNo), ct);
         if (changed != 1) throw new DbUpdateConcurrencyException();
+        if (await HasPendingAsync(id, ct)) return BadRequest("请先处理收费申请。");
+        await CheckYearAsync(matter.ApplicantId, amountCents, now, ct);
 
         long? balanceCents = null;
         if (wallet)
@@ -756,8 +778,8 @@ public sealed class MattersController(
     public async Task<IActionResult> Cancel(int id, CancellationToken ct = default)
     {
         var member = await context.RequireMemberAsync(ct);
-        var matter = await db.Matters.FirstOrDefaultAsync(m => m.Id == id, ct);
-        if (matter is null) return NotFound();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var matter = await LockMatterAsync(id, ct);
         if (matter.ApplicantId != member.Id && !await context.CanManageAsync(member.Id, matter.OrgUnitId, ct))
             return StatusCode(403, new { title = "无权操作", detail = "仅申请人或管理员可撤销。" });
         if (matter.Status is not (MatterStatus.Submitted or MatterStatus.InReview or MatterStatus.Approved))
@@ -765,6 +787,7 @@ public sealed class MattersController(
         if (matter.FeeStatus == MatterFeeStatus.Paid)
             return BadRequest("该事项已收费，须先办理退费后方可撤销。");
 
+        if (await HasPendingAsync(id, ct)) return BadRequest("请先处理收费申请。");
         matter.Status = MatterStatus.Cancelled;
         db.MatterEvents.Add(new MatterEvent
         {
@@ -772,6 +795,7 @@ public sealed class MattersController(
         });
         await db.SaveChangesAsync(ct);
         await audit.WriteAsync(member.Id, "matter.cancel", "matter", $"撤销 {matter.Code}", ct: ct);
+        await tx.CommitAsync(ct);
         return Ok(new { matter.Status });
     }
 
@@ -921,7 +945,7 @@ public sealed class MattersController(
         if (mode == MatterApprovalMode.RoleCode && string.IsNullOrWhiteSpace(request.ApproverRoleCode))
             return "按职务审批时须指定职务代码。";
         if (request.FeeAmount < 0) return "收费金额不可为负。";
-        if (request.FeeAmount > 1_000_000) return "收费金额超出合理范围。";
+        if (request.FeeAmount > 50) return "会员单项收费不得超过 50 元。";
         if (request.FeeAmount != decimal.Round(request.FeeAmount, 2)) return "收费金额最多保留两位小数。";
         if (request.FeeAmount > 0 && string.IsNullOrWhiteSpace(request.FeeNote)) return "收费事项须填写并公示收费依据。";
         if (request.FeeNote?.Trim().Length > 120) return "收费说明最多 120 字。";
@@ -979,7 +1003,6 @@ public sealed class MattersController(
         type.SortOrder = request.SortOrder;
     }
 }
-
 
 
 

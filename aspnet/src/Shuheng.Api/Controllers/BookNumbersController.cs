@@ -27,7 +27,8 @@ public sealed class BookNumbersController(
     ShuhengDbContext db,
     MemberContext context,
     AuditService audit,
-    SequenceService sequence) : ApiControllerBase
+    SequenceService sequence,
+    OrgHierarchyService hierarchy) : ApiControllerBase
 {
     /// <summary>
     /// 书籍号：列出代码表，供编号与分类选择。
@@ -56,10 +57,18 @@ public sealed class BookNumbersController(
     public async Task<IActionResult> List([FromQuery] string? q, [FromQuery] BookNumberStatus? status,
         [FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default)
     {
-        await context.RequireMemberAsync(ct);
+        var member = await context.RequireMemberAsync(ct);
+        var isAdmin = await context.IsAdministrativeAsync(member.Id, ct);
 
         var query = db.BookNumbers.AsNoTracking()
             .Include(b => b.Applicant).Include(b => b.ApplicantOrgUnit).AsQueryable();
+
+        if (!isAdmin)
+        {
+            var managed = await hierarchy.ManagedScopeAsync(member.Id, ct);
+            // 书籍号申请含书名、字数、备注与申请人信息，普通会员不得浏览全库。
+            query = query.Where(b => b.ApplicantMemberId == member.Id || managed.Contains(b.ApplicantOrgUnitId));
+        }
 
         if (!string.IsNullOrWhiteSpace(q))
             query = query.Where(b => b.Number.Contains(q) || b.Title.Contains(q));
@@ -88,11 +97,16 @@ public sealed class BookNumbersController(
     [HttpGet("{id:int}")]
     public async Task<IActionResult> Detail(int id, CancellationToken ct)
     {
-        await context.RequireMemberAsync(ct);
+        var member = await context.RequireMemberAsync(ct);
         var item = await db.BookNumbers.AsNoTracking()
             .Include(b => b.Applicant).Include(b => b.ApplicantOrgUnit)
             .FirstOrDefaultAsync(b => b.Id == id, ct)
             ?? throw new KeyNotFoundException("书籍号不存在。");
+
+        if (!await context.IsAdministrativeAsync(member.Id, ct) &&
+            item.ApplicantMemberId != member.Id &&
+            !await context.CanManageAsync(member.Id, item.ApplicantOrgUnitId, ct))
+            throw new UnauthorizedAccessException("无权查看该书籍号申请。");
 
         return Ok(new
         {
@@ -129,7 +143,7 @@ public sealed class BookNumbersController(
             throw new DomainRuleException("大会、常委会与审计席不编定书籍号；请选择常设业务机关。");
 
         var codes = await db.CodeTableEntries.AsNoTracking().Where(c => c.IsActive)
-            .Select(c => new { c.Code, c.TableType }).ToListAsync(ct);
+            .Select(c => new { c.Code, c.TableType, c.Label }).ToListAsync(ct);
 
         var registered = codes.Select(c => (c.Code, c.TableType == CodeTableType.Language));
         var check = BookNumberRules.EnsureCodesRegistered(request.LanguageCode, request.ContentCode, registered);
@@ -167,8 +181,8 @@ public sealed class BookNumbersController(
             Year = year,
             Serial = serial,
             Title = request.Title,
-            Language = request.Language ?? language.Code.ToString(),
-            Category = request.Category ?? content.Code.ToString(),
+            Language = request.Language ?? language.Label,
+            Category = request.Category ?? content.Label,
             WordCount = request.WordCount,
             FirstPrintYear = request.FirstPrintYear == 0 ? year : request.FirstPrintYear,
             ApplicantOrgUnitId = request.ApplicantOrgUnitId,
@@ -188,7 +202,7 @@ public sealed class BookNumbersController(
         return Ok(new
         {
             bookNumber.Id, bookNumber.Number,
-            composition = $"{request.LanguageCode}｜{request.ContentCode:00}－{year % 100:00}{serial:000}",
+            composition = $"{language.Label} · {content.Label}",
             bookNumber.Deadline
         });
     }
@@ -241,7 +255,6 @@ public sealed class BookNumbersController(
         return Ok(new { ok = true });
     }
 }
-
 
 
 

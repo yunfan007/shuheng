@@ -11,7 +11,7 @@
 [![Vue](https://img.shields.io/badge/Vue-3.5-42B883?logo=vue.js&logoColor=white)](https://vuejs.org/)
 [![Bootstrap](https://img.shields.io/badge/Bootstrap-5.3-7952B3?logo=bootstrap&logoColor=white)](https://getbootstrap.com/)
 [![License](https://img.shields.io/badge/License-DOCA-C9A227)](LICENSE.md)
-[![Release](https://img.shields.io/badge/Release-1.1.0-1F4E79)](https://github.com/yunfan007/shuheng/releases/latest)
+[![Release](https://img.shields.io/badge/Release-1.2.0-1F4E79)](https://github.com/yunfan007/shuheng/releases/latest)
 
 [系统能做什么](#系统能做什么) · [两套实现](#一个平台两套实现) · [快速开始](#快速开始) · [目录结构](#目录结构) · [文档](#文档与手册) · [参与共建](#参与共建)
 
@@ -28,7 +28,7 @@
 | [`aspnet/`](aspnet/README.md) | ASP.NET Core 9 + EF Core + Vue 3 + Bootstrap 5 | Windows / Linux 服务器，SQLite 开箱即用，可切 MySQL；提供 Windows x64 发行包 | [ASP.NET 版说明](aspnet/README.md) |
 | [`php/`](php/README.md) | PHP 8.2 + 原生 PDO + Vue 3 + Bootstrap 5 | 虚拟主机、PHP-FPM、内网或轻量云主机；零 Composer 依赖，默认 SQLite | [PHP 版说明](php/README.md) |
 
-两套实现都覆盖：入会审批、机关与席位、提案与表决、选举与继承、会议、事项、工单、文书与用印、认证考试、书籍号、护航任务、资金、司法、审计与 OpenPGP。选择哪一套，取决于你的运行环境与运维习惯，而不是功能多少。
+两套实现都覆盖：入会审批、机关与席位、提案与表决、选举与继承、会议、事项、工单、文书与用印、认证考试、书籍号、护航任务、资金、收费公示与退费、司法、审计与 OpenPGP。选择哪一套，取决于你的运行环境与运维习惯，而不是功能多少。
 
 ## 这不是又一个“后台管理系统”
 
@@ -64,6 +64,7 @@
 | --- | --- | --- |
 | 按纲要查找业务 | 会务 → 纲要与履办 → 选章或检索条号 → 进入业务模块，登记各阶段凭证 | 条款对应的业务入口与履办记录 |
 | 用卡密缴费 | 会务 → 卡密与钱包 → 兑换到本人钱包 → 在已批准的收费事项中核对依据并确认扣款 | 本人余额、收支流水和事项票据 |
+| 申请减免或退费 | 在收费事项详情提交复核、减免或退费申请 → 办理机关处理（减免由中央工作局决定）→ 按原支付路径退款 | 收费申请记录、办理理由与退款凭证 |
 | 招募一名新成员 | 提交入会申请 → 中央工作委员会审批 → 通过后转为在册会员；机构成员再落入意向机关 | 可登录的会员账号、会籍时间、机关归属与完整审批记录 |
 | 开一张证明、办一次备案 | 选择事项类型 → 填表 → 按机关树逐级审批 → 缴费开票 → 办结出证 | 带编号的证明/证书、票据、审批链与归档号 |
 | 对重大事项作决定 | 提出提案 → 附议/审议 → 设定范围与门槛 → 全员或机关表决 → 自动开票 | 表决结果、通过率、法定人数与后续执行动作 |
@@ -90,6 +91,7 @@
 1. **发卡**：具备有效发卡任职的在册会员（会长、副会长、财务或系统管理员）在“发卡与台账”输入面值、数量和有效期。面值 0.01–1,000,000 元，最多两位小数，每批 1–100 张，有效期 1–3,650 天。卡密只在发行成功时返回一次，须在离开或刷新前安全保存并分发。若响应中断，先按批次核对台账，必要时重试**原批次**，不要直接另发；页面会把待确认批次记在当前标签页的会话存储中（不含卡密明文），意外刷新后仍可继续核对原批次。已发行但明文丢失时，先作废仍可兑换的卡。台账支持按批次号前缀与状态筛选，并显示全部卡片的状态张数汇总。
 2. **充值**：在册会员进入 `/wallet`，输入 32 位十六进制卡密（可带分隔横线，忽略大小写）。每张仅能兑换一次，只进入本人钱包；充值不会自动支付事项。页面不提供代充、转账、提现或外部支付。兑换接口按会员限流，每分钟最多尝试 20 次，超限返回 429 与 `Retry-After`。
 3. **缴费**：管理员设置收费事项类型时应公示收费依据。事项获批后，申请人在详情核对收费项目、金额、收款机关和依据，点击“本人钱包缴费”并确认。余额不足时可从详情前往充值，再返回原事项。办理机关有权人员可登记实际收到的线下款项，但不能代扣钱包，申请人不能给自己登记线下收款。付款后可在详情查看并打印票据信息，钱包扣款也可从个人流水回查。发生网络中断时，先核对详情和流水再操作。
+4. **收费公示、减免与退费**：调整收费标准须按规则提前公示（一般收费 7 日、服务费 15 日；服务费每年最多调整两次），收费快照与票据不可改写。会员在缴费前可申请减免（由中央工作局决定）、在收费后申请复核或退费；办理机关须填写处理理由，退费按原支付路径处理：钱包缴费退回本人钱包并核对原扣款流水，线下收款须登记实际退款凭证号。系统实施单项 50 元、每年度累计 100 元的会员收费上限和超退保护；收费申请待处理期间暂缓缴费与办结。
 
 **双端接口约定**：均以 `/api` 为前缀，写操作随会话提交 `X-CSRF`。`amountCents` 和 `balanceCents` 均用整数分，`feeAmount` 按元。
 
@@ -100,6 +102,7 @@
 | `POST /wallet/cards` | `{ amount, count, validDays, requestId }`，`amount` 按元，`requestId` 为每批唯一的 32 位十六进制编号 |
 | `POST /wallet/redeem`、`POST /wallet/cards/{id}/void` | 兑换只在请求体提交 `{ code }`，按会员限流（每分钟 20 次，超限 429 + `Retry-After`）；作废按卡号操作 |
 | `GET /matters/{id}`、`POST /matters/{id}/pay` | 详情返回 `charge`、`canPayWithWallet`、`canPay`；本人支付传 `{ "method": "wallet" }`，线下登记传 `{}` |
+| `POST /matters/{id}/fee-cases`、`POST /matters/{id}/fee-cases/{caseId}/decide` | 申请人提交 `{ kind: "Review" \| "Relief" \| "Refund", amountCents, reason }`；有权人员提交 `{ approve, decision, voucher? }`，其中钱包退款自动冲回原钱包，线下退款须提供凭证号 |
 
 ## 功能全景
 
@@ -113,7 +116,7 @@
 
 ### 事务与协同
 
-- **事项中心**：表单定义、逐级审批、职务审批、受理即办、时限、收费开票、办结出证、自动归档、留言、附件、CSV 导出、类型复制。
+- **事项中心**：表单定义、逐级审批、职务审批、受理即办、时限、收费公示版本、收费快照、本人钱包缴费或线下收款登记、收费复核/减免/退费与原路冲正、办结出证、自动归档、留言、附件、CSV 导出、类型复制。
 - **文书与印章**：上传校验、版本、密级、指定人员可见、用印坐标、归档、撤销、下载与访问日志。
 - **工单**：限期办理、逾期标记、受理/办理/答复/关闭状态机、提交人撤回、双方通知。
 - **护航任务**：小单直接接单，中单/大单报名后由委员会或派单人确认；接单与派单双重资质复核；验收、争议、过期处理。
@@ -155,7 +158,7 @@
 
 ### ASP.NET 版
 
-从 [Releases](https://github.com/yunfan007/shuheng/releases/latest) 下载 `Shuheng-1.1.0-win-x64.zip`，解压后：
+从 [Releases](https://github.com/yunfan007/shuheng/releases/latest) 下载 `Shuheng-1.2.0-win-x64.zip`，解压后：
 
 ```powershell
 $env:SHUHENG_MASTER_KEY = "请替换为至少 32 字节的随机串"
@@ -195,7 +198,7 @@ export SHUHENG_FOUNDER_PASSWORD='请替换为至少 12 位独立强口令'
 php -S 127.0.0.1:8080 -t public public/router.php
 ```
 
-首次启动会自动建库、建目录并写入种子数据；仓库不内置任何默认口令，首次初始化必须提供独立初始口令。**首次登录后请立即修改全部初始口令。** PHP 版在首次初始化前设置环境变量 `SHUHENG_FOUNDER_PASSWORD`（演示账号共用该初始口令）；ASP.NET 版在首次初始化前设置 `Platform__FounderPassword` 或 `SHUHENG_FOUNDER_PASSWORD` 均不少于 12 位，开发环境写入的演示账号共用该口令，正式库只创建会长账号。
+首次启动会自动建库、建目录并写入种子数据；仓库不内置任何默认口令，首次初始化必须提供独立初始口令。**首次登录后请立即修改全部初始口令。** PHP 版默认按生产模式运行，首次初始化前必须设置环境变量 `SHUHENG_FOUNDER_PASSWORD`；只有显式设置 `SHUHENG_ENV=development` 且需要演示数据时才开启 `SHUHENG_SEED_DEMO=1`。ASP.NET 版在首次初始化前设置 `Platform__FounderPassword` 或 `SHUHENG_FOUNDER_PASSWORD`，均不少于 12 位；开发环境写入的演示账号共用该口令，正式库只创建会长账号。
 
 ## 统一构建
 
@@ -237,6 +240,7 @@ shuheng/
 │  ├─ tex/                 手册 LaTeX、部署指南与架构图
 │  ├─ LICENSE.md
 │  └─ README.md
+├─ docs/                   业务覆盖与限制说明
 ├─ build.ps1               统一构建脚本（键盘菜单 / 命令行参数）
 ├─ LICENSE.md              仓库级许可证（原样保留）
 └─ README.md
@@ -247,6 +251,7 @@ shuheng/
 - **ASP.NET 版手册**：`aspnet/tex/shuheng-manual.tex`；编译版随 [Releases](https://github.com/yunfan007/shuheng/releases/latest) 发布。
 - **PHP 版手册**：`php/tex/manual.tex`；编译版随 Releases 发布。
 - **PHP 生产部署指南**：`php/tex/DEPLOYMENT.md`，覆盖 Nginx/Apache、PHP-FPM、权限、备份、升级回滚与故障排查。
+- **业务覆盖与限制**：`docs/BUSINESS_COVERAGE.md`，逐章说明纲要 73 章的实际流程、人工事项、未实现范围与部署注意事项。
 - **架构图**：`aspnet/tex/architecture.png` 与 `php/tex/architecture.png`。
 - **接口与实现细节**：以源码中的 XML 注释、控制器路由和各实现 README 为准。
 

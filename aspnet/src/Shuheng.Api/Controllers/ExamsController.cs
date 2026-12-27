@@ -248,12 +248,15 @@ public sealed class ExamsController(
     [HttpGet("sessions")]
     public async Task<IActionResult> Sessions(CancellationToken ct)
     {
-        await context.RequireMemberAsync(ct);
+        var member = await context.RequireMemberAsync(ct);
+        var isAdmin = await context.IsAdministrativeAsync(member.Id, ct);
         var items = await db.ExamSessions.AsNoTracking().Include(s => s.Paper)
             .OrderByDescending(s => s.StartsAt)
             .Select(s => new
             {
-                s.Id, s.Title, s.StartsAt, s.EndsAt, s.Status, s.Venue, s.EntryUrl,
+                s.Id, s.Title, s.StartsAt, s.EndsAt, s.Status, s.Venue,
+                // 线上入口属于考务信息，仅管理员可提前查看；考生经准考证/本人报名记录获取。
+                EntryUrl = isAdmin ? s.EntryUrl : "",
                 paper = s.Paper!.Title, s.PaperId,
                 passScore = s.Paper.PassScore, totalScore = s.Paper.TotalScore,
                 registered = s.Registrations.Count,

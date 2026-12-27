@@ -159,7 +159,7 @@ final class MatterRules
     public static function validateSchema(?string $schemaJson): void
     {
         $schema = json_decode($schemaJson ?: '[]', true);
-        if (!is_array($schema) || !array_is_list($schema)) throw new DomainException('表单定义应为字段数组。');
+        if (!str_starts_with(ltrim($schemaJson ?: '[]'), '[') || !is_array($schema) || !array_is_list($schema)) throw new DomainException('表单定义应为字段数组。');
         if (count($schema) > 60) throw new DomainException('表单字段不应超过 60 个。');
         $keys = [];
         $titles = 0;
@@ -187,9 +187,11 @@ final class MatterRules
     public static function validateForm(?string $schemaJson, ?string $dataJson): void
     {
         $schema = json_decode($schemaJson ?: '[]', true);
-        $data = json_decode($dataJson ?: '{}', true);
+        // 关联数组模式会把 {} 与 [] 都解码成空数组，导致无需字段的受理即办事项无法提交。
+        $object = json_decode($dataJson ?? '{}');
         if (!is_array($schema) || !array_is_list($schema)) throw new DomainException('表单定义应为字段数组。');
-        if (!is_array($data) || array_is_list($data)) throw new DomainException('提交内容应为键值对象。');
+        if (!$object instanceof \stdClass) throw new DomainException('提交内容应为键值对象。');
+        $data = (array) $object;
         foreach ($schema as $field) {
             if (!is_array($field) || empty($field['required'])) continue;
             $key = (string) ($field['key'] ?? '');

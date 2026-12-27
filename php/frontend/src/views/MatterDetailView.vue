@@ -8,6 +8,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, formatDate, money } from '../api'
 import StatusBadge from '../components/StatusBadge.vue'
+import FeeCases from '../components/FeeCases.vue'
 
 const route = useRoute()
 const matter = ref(null)
@@ -30,7 +31,7 @@ const formRows = computed(() => {
   // 表单以 schema 快照渲染：即使事项类型后来改名，历史事项仍显示提交时的字段标签；没有标签时回退到字段键。
   return Object.entries(data).map(([key, value]) => ({
     key,
-    label: labels.value[key] || key,
+    label: key === 'serviceAmount' ? '服务事项金额（元）' : labels.value[key] || key,
     value: typeof value === 'boolean' ? (value ? '是' : '否') : (value ?? '')
   }))
 })
@@ -77,6 +78,9 @@ async function pay(wallet) {
   try {
     // 仅本人显式选择钱包时才传付款方式。线下登记保留原请求，不提交金额或代付账号。
     const receipt = await api.post(`/matters/${item.id}/pay`, wallet ? { method: 'wallet' } : {})
+    if (!receipt?.receiptNo || receipt.feeStatus !== 'Paid' || receipt.charge?.receiptNo !== receipt.receiptNo) {
+      throw new Error('缴费回执不完整，请先核对票据与流水，不要重复缴费。')
+    }
     // 先应用回执，再刷新详情；若刷新失败，仍保留票据和已付款状态，避免二次提交。
     item.canPayWithWallet = item.canPay = item.canCancel = false
     item.feeStatus = receipt.feeStatus || 'Paid'
@@ -119,7 +123,7 @@ async function postComment() {
 
 const actionLabels = {
   submitted: '提交', approved: '批准', rejected: '驳回', completed: '办结',
-  paid: '收费', cancelled: '撤销', archived: '归档', attachment: '补件', comment: '留言'
+  paid: '收费', feeDecision: '收费决定', cancelled: '撤销', archived: '归档', attachment: '补件', comment: '留言'
 }
 
 function actionLabel(action) {
@@ -261,7 +265,7 @@ onMounted(load)
             <div v-else-if="matter.feeAmount > 0" class="text-break border-top my-2 pt-2">
               <div>收费项目：{{ matter.charge?.project || matter.type.name }}</div>
               <div>收款机关：{{ matter.charge?.collector || matter.orgUnit }}</div>
-              <div>收费依据：{{ matter.charge?.basis || matter.type.feeNote || '尚未公示，请联系办理机关' }}</div>
+              <div>收费依据：{{ matter.charge?.basis || '缺少原始公示快照，请联系办理机关' }}</div>
               <template v-if="matter.charge?.paidAt">
                 <div>收款方式：{{ matter.charge.method === 'wallet' ? '钱包扣款' : '线下登记' }}</div>
                 <div>缴费人：{{ matter.charge.payer }} · 经办：{{ matter.charge.handler }}</div>
@@ -285,6 +289,7 @@ onMounted(load)
           </div>
         </div>
 
+        <FeeCases :key="matter.id" :matter="matter" @changed="load" />
         <div class="card">
           <div class="card-header">办理留痕</div>
           <div class="card-body">

@@ -73,7 +73,8 @@ async function openPicker() {
   formError.value = ''
   try {
     showPicker.value = true
-    if (!types.value.length) types.value = await api.get('/matters/types')
+    // 公示版本可能已调整；重新打开时不沿用旧价格，提交时再由服务端比对版本。
+    types.value = await api.get('/matters/types')
     if (!units.value.length) units.value = await api.get('/org-units', { operational: true })
   } catch (e) {
     showPicker.value = false
@@ -104,8 +105,13 @@ async function submit() {
   busy.value = true
   formError.value = ''
   try {
+    const notice = activeType.value.feeNotice
+    if (activeType.value.feeAmount > 0 && (!notice || Date.parse(notice.effectiveAt) > Date.now())) {
+      throw new Error('收费标准尚未公示或未生效，请在公示生效后再申请。')
+    }
     const created = await api.post('/matters', {
       typeId: activeType.value.id,
+      noticeId: notice?.id,
       orgUnitId: Number(form.orgUnitId),
       title: form.title || null,
       formData: JSON.stringify(values)
@@ -239,7 +245,16 @@ onMounted(load)
       </div>
     </div>
     <div v-if="activeType?.feeAmount > 0" class="alert alert-light border small mt-3 mb-0">
-      应收 {{ activeType.feeAmount }} 元。{{ activeType.feeNote }}
+      <strong>应收 {{ activeType.feeAmount }} 元</strong> · {{ activeType.feeNote }}
+      <template v-if="activeType.feeNotice">
+        <div class="my-1">公示 #{{ activeType.feeNotice.id }} · {{ formatDate(activeType.feeNotice.publishedAt) }} 发布 · {{ formatDate(activeType.feeNotice.effectiveAt) }} 生效</div>
+        <div>{{ activeType.feeNotice.terms }}</div>
+        <label v-if="activeType.feeNotice.kind === 'Service'" class="mt-2 d-block">服务事项金额（元，须由经办人核实）
+          <input v-model.number="values.serviceAmount" class="form-control form-control-sm" type="number" min="0" step="0.01" />
+          <span class="form-text">不满 100、500、2,000 元及 2,000 元以上对应的上限为 5、10、20、50 元。</span>
+        </label>
+      </template>
+      <div v-else class="text-danger">尚未公示，请联系工作局。</div>
     </div>
   </AppModal>
 </template>
@@ -253,5 +268,4 @@ onMounted(load)
 }
 .type-card:hover { border-color: var(--sh-gold, #b08a3e); background: #fffdf6; }
 </style>
-
 

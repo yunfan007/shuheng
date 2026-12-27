@@ -232,9 +232,8 @@ public sealed class VotesController(
         if (!eligible.Contains(member.Id)) throw new DomainRuleException("您不属于本次表决的应投票人范围。");
 
         vote.Ballots.Add(new VoteBallot { MemberId = member.Id, OptionId = option.Id });
-        // 表决进行期间会员状态可能变化，统计时保留开启时的选民快照，
-        // 否则投票率可能超过百分之百。
-        vote.TotalEligible = Math.Max(vote.TotalEligible, eligible.Count);
+        // TotalEligible 是开票时的选民快照。会员状态变化只影响其能否继续投票，
+        // 不得在投票期间把新出现的会员并入分母，否则法定人数与投票率会被改变。
         await db.SaveChangesAsync(ct);
 
         // 匿名表决之审计只记参与事实，不得把选项写进日志。
@@ -316,10 +315,23 @@ public sealed class VotesController(
         var counts = vote.Options.ToDictionary(o => o.Value, o => vote.Ballots.Count(b => b.OptionId == o.Id));
         var tally = VoteTallyCalculator.Tally(vote.TotalEligible, counts, vote.Threshold, vote.QuorumRatio);
 
+        // 结票可能由最后一张选票、管理员和多个读请求同时触发。
+        // 在事务内条件抢占 Active 状态，只有一个请求可以继续执行落库副作用；
+        // 其他请求看到 0 行受影响后直接退出，避免重复任命、处分和通知。
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var closedAt = DateTime.UtcNow;
+        var claimed = await db.Votes
+            .Where(v => v.Id == vote.Id && v.Status == VoteStatus.Active)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(v => v.Status, VoteStatus.Closed)
+                .SetProperty(v => v.ClosedAt, closedAt)
+                .SetProperty(v => v.ResultSummary, tally.Summary), ct);
+        if (claimed == 0)
+            return;
+
         vote.Status = VoteStatus.Closed;
-        vote.ClosedAt = DateTime.UtcNow;
+        vote.ClosedAt = closedAt;
         vote.ResultSummary = tally.Summary;
-        await db.SaveChangesAsync(ct);
 
         if (vote.RelatedType == "proposal" && vote.RelatedId is not null)
         {
@@ -343,6 +355,7 @@ public sealed class VotesController(
                             target.Status = MemberStatus.Expelled;
                             var activeAppointments = await db.Appointments
                                 .Where(a => a.MemberId == target.Id && a.RevokedAt == null &&
+                                            a.StartAt <= DateTime.UtcNow &&
                                             (a.EndAt == null || a.EndAt > DateTime.UtcNow))
                                 .ToListAsync(ct);
                             foreach (var appointment in activeAppointments)
@@ -372,6 +385,7 @@ public sealed class VotesController(
                     // 罢免通过：终止该会员所有在任职务，会籍本身保留。
                     var activeAppointments = await db.Appointments
                         .Where(a => a.MemberId == proposal.TargetMemberId && a.RevokedAt == null &&
+                                    a.StartAt <= DateTime.UtcNow &&
                                     (a.EndAt == null || a.EndAt > DateTime.UtcNow))
                         .ToListAsync(ct);
                     foreach (var appointment in activeAppointments)
@@ -403,7 +417,13 @@ public sealed class VotesController(
                 var ranked = election.Candidates.OrderByDescending(c => c.VoteCount).ThenBy(c => c.Id).ToList();
                 var seatCount = Math.Max(1, election.SeatCount);
                 var winners = ranked.Take(seatCount).ToList();
-                var requiredVotes = vote.QuorumRatio <= 0m ? 0 : (int)Math.Ceiling(vote.TotalEligible * vote.QuorumRatio);
+                // 与 VoteTallyCalculator 保持一致：0.5 表示严格过半，偶数选民时
+                // 恰好半数不构成法定人数。
+                var requiredVotes = vote.QuorumRatio <= 0m
+                    ? 0
+                    : vote.QuorumRatio == 0.5m
+                        ? vote.TotalEligible / 2 + 1
+                        : (int)Math.Ceiling(vote.TotalEligible * vote.QuorumRatio);
                 var quorumMet = vote.Ballots.Count >= requiredVotes;
                 var tieAtCutoff = quorumMet && winners.Count == seatCount && ranked.Count > seatCount &&
                                   ranked[seatCount].VoteCount == winners[^1].VoteCount;
@@ -468,6 +488,7 @@ public sealed class VotesController(
 
         await notifier.SendAsync(vote.InitiatedByMemberId, "表决已结票", vote.ResultSummary,
             NotificationType.Vote, "vote", vote.Id, ct);
+        await transaction.CommitAsync(ct);
     }
 
     /// <summary>把当选人写入任职记录，并按机关配置设置任期与连续任职届数。</summary>
@@ -508,6 +529,7 @@ public sealed class VotesController(
         var now = DateTime.UtcNow;
         var previous = await db.Appointments
             .Where(a => a.OrgUnitId == bodyId && a.RevokedAt == null &&
+                        a.StartAt <= now &&
                         (a.EndAt == null || a.EndAt > now) && a.Role != null && a.Role.Code == roleCode)
             .ToListAsync(ct);
         foreach (var old in previous)
@@ -549,7 +571,3 @@ public sealed class VotesController(
             await CloseAsync(vote, ct);
     }
 }
-
-
-
-

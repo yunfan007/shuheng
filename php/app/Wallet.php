@@ -22,7 +22,7 @@ final class Wallet
     public static function post(int $memberId, int $delta, string $now, ?int $cardId = null,
                                 ?int $matterId = null, ?string $receiptNo = null): int
     {
-        if (!Db::pdo()->inTransaction()) throw new \LogicException('钱包记账必须使用事务。');
+        if (!Db::inTransaction()) throw new \LogicException('钱包记账必须使用事务。');
         if ($delta > 0) {
             Db::run('INSERT INTO wallet_accounts(member_id, balance_cents) VALUES (?,0) ON CONFLICT(member_id) DO NOTHING', [$memberId]);
         }

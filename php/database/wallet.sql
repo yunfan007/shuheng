@@ -58,3 +58,35 @@ CREATE TABLE IF NOT EXISTS wallet_entries (
      OR (amount_cents < 0 AND card_id IS NULL AND matter_id IS NOT NULL AND receipt_no IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS ix_wallet_entries_member ON wallet_entries(member_id, id DESC);
+
+-- 仅追加版本，不根据当前类型配置重写售出的票据。旧库保留原始借记表和唯一约束。
+CREATE TABLE IF NOT EXISTS fee_notices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  type_id INTEGER NOT NULL REFERENCES matter_types(id), publisher_id INTEGER NOT NULL REFERENCES members(id),
+  kind TEXT NOT NULL, project TEXT NOT NULL, basis TEXT NOT NULL, terms TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL CHECK(amount_cents BETWEEN 0 AND 5000),
+  published_at TEXT NOT NULL, effective_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_notice_type ON fee_notices(type_id, id DESC);
+
+-- 一案一决定。仅有原钱包借记的退款才带余额，其它操作（特别是线下凭证）不能给钱包增资。
+CREATE TABLE IF NOT EXISTS fee_cases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  matter_id INTEGER NOT NULL REFERENCES matters(id), applicant_id INTEGER NOT NULL REFERENCES members(id),
+  kind TEXT NOT NULL CHECK(kind IN ('Relief','Review','Refund')),
+  amount_cents INTEGER NOT NULL CHECK(amount_cents BETWEEN 0 AND 100000000), reason TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Pending' CHECK(status IN ('Pending','Approved','Rejected')),
+  created_at TEXT NOT NULL, due_at TEXT NOT NULL, decided_by_id INTEGER REFERENCES members(id),
+  decided_at TEXT, decision TEXT, voucher TEXT UNIQUE, balance_cents INTEGER,
+  CHECK(applicant_id <> decided_by_id),
+  CHECK(balance_cents IS NULL OR (kind='Refund' AND status='Approved' AND balance_cents >= 0))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_fee_pending ON fee_cases(matter_id) WHERE status='Pending';
+CREATE INDEX IF NOT EXISTS ix_fee_matter ON fee_cases(matter_id,status);
+CREATE INDEX IF NOT EXISTS ix_fee_member ON fee_cases(applicant_id,decided_at);
+
+-- 每个会员至多一行，换会话、切换 PHP 进程都不会重新获得次数。
+CREATE TABLE IF NOT EXISTS wallet_redeem_limits (
+  member_id INTEGER PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE,
+  attempts INTEGER NOT NULL, reset_at INTEGER NOT NULL
+);

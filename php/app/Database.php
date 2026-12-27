@@ -12,58 +12,117 @@ use PDOStatement;
  */
 final class Db
 {
+    /** schema.sql + judicial + wallet.sql + charter.sql 已完成后的数据库版本。 */
+    private const SCHEMA_VERSION = 2;
     private static ?PDO $pdo = null;
+    /** 手动 BEGIN IMMEDIATE 开启的事务标记；PDO::inTransaction() 不识别手动 BEGIN。 */
+    private static bool $transactionActive = false;
 
     public static function pdo(): PDO
     {
         if (self::$pdo instanceof PDO) return self::$pdo;
 
-        $path = getenv('SHUHENG_DB') ?: SHUHENG_ROOT . '/storage/shuheng.db';
-        $dir = dirname($path);
-        if (!is_dir($dir)) mkdir($dir, 0775, true);
-        $fresh = !file_exists($path);
+        $configuredPath = getenv('SHUHENG_DB');
+        $path = is_string($configuredPath) && trim($configuredPath) !== ''
+            ? $configuredPath : SHUHENG_ROOT . '/storage/shuheng.db';
+        $memory = $path === ':memory:' || str_starts_with(strtolower($path), 'file::memory:');
+        if (!$memory) {
+            $dir = dirname($path);
+            if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
+                throw new \RuntimeException("无法创建数据库目录：{$dir}");
+            }
+        }
 
-        self::$pdo = new PDO('sqlite:' . $path, null, null, [
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            PDO::ATTR_EMULATE_PREPARES => false,
-        ]);
-        self::$pdo->exec('PRAGMA foreign_keys = ON');
-        self::$pdo->exec('PRAGMA busy_timeout = 5000');
-        self::$pdo->exec('PRAGMA journal_mode = WAL');
+        $fresh = !$memory && !is_file($path);
+        $pdo = null;
+        $lock = null;
+        try {
+            $pdo = new PDO('sqlite:' . $path, null, null, [
+                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                PDO::ATTR_EMULATE_PREPARES => false,
+            ]);
+            $pdo->exec('PRAGMA foreign_keys = ON');
+            $pdo->exec('PRAGMA busy_timeout = 5000');
 
-        $schema = file_get_contents(SHUHENG_ROOT . '/database/schema.sql');
-        if ($schema === false) throw new \RuntimeException('数据库结构文件缺失。');
-        self::$pdo->exec($schema);
+            // 已完成迁移的请求只读版本号后直接复用连接，绝不重复执行 wallet.sql 的
+            // INSERT/CREATE INDEX，也就不会在业务写入期间额外争抢 SQLite 升级锁。
+            $version = (int) $pdo->query('PRAGMA user_version')->fetchColumn();
+            if ($version >= self::SCHEMA_VERSION) {
+                self::$transactionActive = false;
+                self::$pdo = $pdo;
+                return $pdo;
+            }
 
-        $count = (int) self::val('SELECT COUNT(*) FROM members');
-        require_once SHUHENG_ROOT . '/database/judicial_seed.php';
-        if ($count === 0) {
-            // 首次初始化会把数百条种子数据逐条写入 SQLite。若不包事务，每次 INSERT 都会单独提交并落盘，
-            // 在部分环境下会超过脚本最大执行时间，留下只写入一半的数据库。整段放入同一事务后既更快，
-            // 也保证失败时完整回滚，下一次请求可以从空库重新初始化。
-            self::$pdo->beginTransaction();
+            // :memory: 数据库只属于当前进程，不能也不应在工作目录创建 .init.lock。
+            // 文件数据库则必须跨进程串行化首次迁移；拿到锁后再次检查版本，避免等待者重复写入。
+            if (!$memory) {
+                $lock = @fopen($path . '.init.lock', 'c');
+                if ($lock === false || !flock($lock, LOCK_EX)) {
+                    if (is_resource($lock)) fclose($lock);
+                    $lock = null;
+                    throw new \RuntimeException('无法锁定数据库初始化文件。');
+                }
+                $version = (int) $pdo->query('PRAGMA user_version')->fetchColumn();
+                if ($version >= self::SCHEMA_VERSION) {
+                    self::$transactionActive = false;
+                    self::$pdo = $pdo;
+                    return $pdo;
+                }
+                $pdo->exec('PRAGMA journal_mode = WAL');
+            }
+
+            $schema = file_get_contents(SHUHENG_ROOT . '/database/schema.sql');
+            if ($schema === false) throw new \RuntimeException('数据库结构文件缺失。');
+            require_once SHUHENG_ROOT . '/database/judicial_seed.php';
+
+            // schema、种子和追加模块必须作为一个原子初始化单元；失败时新库文件也一并清理，
+            // 下一个进程可以从真正的空状态重试，而不是误判为已初始化。
+            $pdo->beginTransaction();
             try {
-                require_once SHUHENG_ROOT . '/database/seed.php';
-                seed_database(self::$pdo);
-                seed_judicial(self::$pdo);
-                self::$pdo->commit();
+                $pdo->exec($schema);
+                $count = (int) $pdo->query('SELECT COUNT(*) FROM members')->fetchColumn();
+                if ($count === 0) {
+                    require_once SHUHENG_ROOT . '/database/seed.php';
+                    seed_database($pdo);
+                    seed_judicial($pdo);
+                } else {
+                    // 已有数据的库只需幂等补齐司法职务与罪名目录，不覆盖管理员后续修改。
+                    seed_judicial($pdo);
+                }
+                foreach (['wallet', 'charter'] as $module) {
+                    $sql = file_get_contents(SHUHENG_ROOT . '/database/' . $module . '.sql');
+                    if ($sql === false) throw new \RuntimeException("缺少 {$module} 数据库结构文件。");
+                    $pdo->exec($sql);
+                }
+                // 版本标记必须最后写入；只有所有结构、种子和追加表都成功后，后续请求才走快路径。
+                $pdo->exec('PRAGMA user_version = ' . self::SCHEMA_VERSION);
+                $pdo->commit();
             } catch (\Throwable $e) {
-                if (self::$pdo->inTransaction()) self::$pdo->rollBack();
+                if ($pdo->inTransaction()) $pdo->rollBack();
                 throw $e;
             }
-        } else {
-            // 已有数据的库只需幂等补齐司法职务与罪名目录，不覆盖管理员后续修改。
-            seed_judicial(self::$pdo);
-        }
-        foreach (['wallet', 'charter'] as $module) {
-            $sql = file_get_contents(SHUHENG_ROOT . '/database/' . $module . '.sql');
-            if ($sql === false) throw new \RuntimeException("缺少 {$module} 数据库结构文件。");
-            self::$pdo->exec($sql);
-        }
 
-        if ($fresh) @chmod($path, 0660);
-        return self::$pdo;
+            if ($fresh) @chmod($path, 0660);
+            self::$transactionActive = false;
+            self::$pdo = $pdo;
+            return $pdo;
+        } catch (\Throwable $e) {
+            self::$transactionActive = false;
+            self::$pdo = null;
+            // 仅删除本次创建的数据库；已有运营库即使迁移失败也必须保留原文件供修复。
+            if ($fresh) {
+                @unlink($path);
+                @unlink($path . '-wal');
+                @unlink($path . '-shm');
+            }
+            throw $e;
+        } finally {
+            if (is_resource($lock)) {
+                flock($lock, LOCK_UN);
+                fclose($lock);
+            }
+        }
     }
 
     public static function run(string $sql, array $params = []): PDOStatement
@@ -132,10 +191,16 @@ final class Db
         return self::val($sql, $params) !== null;
     }
 
+    /** 当前连接是否处于事务中（兼容 PDO 原生事务与手动 BEGIN IMMEDIATE）。 */
+    public static function inTransaction(): bool
+    {
+        return self::$transactionActive || (self::$pdo instanceof PDO && self::$pdo->inTransaction());
+    }
+
     /** 由最外层负责提交；内层异常交给调用方统一回滚，不能提前提交已占用的卡或票据。 */
     public static function transaction(callable $operation): mixed
     {
-        if (self::pdo()->inTransaction()) return $operation();
+        if (self::inTransaction()) return $operation();
         self::begin();
         try {
             $result = $operation();
@@ -149,17 +214,42 @@ final class Db
 
     public static function begin(): void
     {
-        if (!self::pdo()->inTransaction()) self::pdo()->beginTransaction();
+        if (self::inTransaction()) return;
+        // 所有调用方都在事务中进行写入。BEGIN（DEFERRED）会先拿共享读锁，
+        // 随后升级写锁时可能在两个并发请求互相持有读锁的情况下立即 SQLITE_BUSY；
+        // BEGIN IMMEDIATE 让 busy_timeout 在事务入口等待唯一写锁，避免 [200,500] 竞态。
+        self::pdo()->exec('BEGIN IMMEDIATE');
+        self::$transactionActive = true;
     }
 
     public static function commit(): void
     {
-        if (self::pdo()->inTransaction()) self::pdo()->commit();
+        if (self::$transactionActive) {
+            try {
+                self::pdo()->exec('COMMIT');
+                self::$transactionActive = false;
+            } catch (\Throwable $e) {
+                // 提交失败时回滚并清除手动事务标记，避免残留未结束事务污染后续请求。
+                self::rollback();
+                throw $e;
+            }
+            return;
+        }
+        if (self::$pdo instanceof PDO && self::$pdo->inTransaction()) self::$pdo->commit();
     }
 
     public static function rollback(): void
     {
-        if (self::pdo()->inTransaction()) self::pdo()->rollBack();
+        if (self::$transactionActive) {
+            self::$transactionActive = false;
+            try {
+                self::pdo()->exec('ROLLBACK');
+            } catch (\Throwable) {
+                // 连接已经自动回滚或事务尚未真正建立时忽略，保持请求异常原样向上抛出。
+            }
+            return;
+        }
+        if (self::$pdo instanceof PDO && self::$pdo->inTransaction()) self::$pdo->rollBack();
     }
 }
 

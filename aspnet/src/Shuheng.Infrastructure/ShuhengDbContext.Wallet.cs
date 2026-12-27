@@ -9,6 +9,8 @@ public partial class ShuhengDbContext
     public DbSet<WalletCard> WalletCards => Set<WalletCard>();
     public DbSet<WalletEntry> WalletEntries => Set<WalletEntry>();
     public DbSet<MatterCharge> MatterCharges => Set<MatterCharge>();
+    public DbSet<FeeNotice> FeeNotices => Set<FeeNotice>();
+    public DbSet<FeeCase> FeeCases => Set<FeeCase>();
 
     private static void ConfigureWallet(ModelBuilder b)
     {
@@ -50,10 +52,28 @@ public partial class ShuhengDbContext
             e.HasIndex(x => x.ReceiptNo).IsUnique();
         });
 
+        b.Entity<FeeNotice>(e =>
+        {
+            e.HasOne<MatterType>().WithMany().HasForeignKey(x => x.TypeId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Member>().WithMany().HasForeignKey(x => x.PublisherId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.TypeId, x.Id });
+        });
+        b.Entity<FeeCase>(e =>
+        {
+            e.HasOne<Matter>().WithMany().HasForeignKey(x => x.MatterId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Member>().WithMany().HasForeignKey(x => x.ApplicantId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Member>().WithMany().HasForeignKey(x => x.DecidedById).OnDelete(DeleteBehavior.Restrict);
+            e.Property(x => x.Status).HasMaxLength(16).IsConcurrencyToken();
+            e.Property(x => x.Voucher).HasMaxLength(64);
+            e.HasIndex(x => x.Voucher).IsUnique();
+            e.HasIndex(x => new { x.MatterId, x.Status });
+            e.HasIndex(x => new { x.ApplicantId, x.DecidedAt });
+        });
         // 使用既有状态列做 CAS，避免并发撤销/审批覆盖已经收费的事项或已经拨付的申请，无需改旧表。
         b.Entity<Matter>().Property(x => x.Status).IsConcurrencyToken();
         b.Entity<Matter>().Property(x => x.CurrentStep).IsConcurrencyToken();
         b.Entity<Matter>().Property(x => x.FeeStatus).IsConcurrencyToken();
+        b.Entity<Matter>().Property(x => x.FeeAmount).IsConcurrencyToken();
         b.Entity<MatterStep>().Property(x => x.Decision).IsConcurrencyToken();
         b.Entity<FundingRequest>().Property(x => x.Status).IsConcurrencyToken();
     }

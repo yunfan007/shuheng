@@ -165,6 +165,8 @@ public sealed class ProposalsController(
     public async Task<IActionResult> OpenVote(int id, OpenVoteRequest request, CancellationToken ct)
     {
         var actor = await context.RequireMemberAsync(ct);
+        if (actor.Status != MemberStatus.Active)
+            throw new UnauthorizedAccessException("仅在册会员可以发起表决。");
         var isAdmin = await context.IsAdministrativeAsync(actor.Id, ct);
         var proposal = await db.Proposals.FirstOrDefaultAsync(p => p.Id == id, ct)
                        ?? throw new KeyNotFoundException("提案不存在。");
@@ -231,14 +233,27 @@ public sealed class ProposalsController(
         vote.TotalEligible = (await votes.EligibleIdsAsync(vote, ct)).Count;
         if (vote.TotalEligible == 0) throw new DomainRuleException("该投票范围内没有在册会员。");
 
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         db.Votes.Add(vote);
         await db.SaveChangesAsync(ct);
 
+        // 并发请求只能有一个票箱抢到同一提案；失败者回滚其刚创建的票箱，
+        // 避免留下孤儿 Active vote 或覆盖已绑定的 VoteId。
+        var claimed = await db.Proposals
+            .Where(p => p.Id == id &&
+                        (p.Status == ProposalStatus.Review || p.Status == ProposalStatus.Draft) &&
+                        p.VoteId == null)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(p => p.Status, ProposalStatus.Voting)
+                .SetProperty(p => p.VoteId, vote.Id), ct);
+        if (claimed == 0)
+            throw new DomainRuleException("该提案已由其他请求付诸表决。" );
+
         proposal.Status = ProposalStatus.Voting;
         proposal.VoteId = vote.Id;
-        await db.SaveChangesAsync(ct);
 
         await audit.WriteAsync(actor.Id, "提案付表决", "vote", proposal.Title, ClientIp, ClientAgent, ct);
+        await transaction.CommitAsync(ct);
         return Ok(new { voteId = vote.Id });
     }
 
@@ -420,6 +435,7 @@ public sealed class ElectionsController(
             var officeRole = request.Kind == ElectionKind.PresidentSuccessor ? "FOUNDER" : "VICE_FOUNDER";
             var incumbent = await db.Appointments.AsNoTracking()
                 .FirstOrDefaultAsync(a => a.OrgUnitId == body!.Id && a.RevokedAt == null &&
+                                          a.StartAt <= DateTime.UtcNow &&
                                           (a.EndAt == null || a.EndAt > DateTime.UtcNow) &&
                                           a.Role!.Code == officeRole, ct);
             if (incumbent is null || incumbent.MemberId != actor.Id)
@@ -624,16 +640,30 @@ public sealed class ElectionsController(
         vote.TotalEligible = (await votes.EligibleIdsAsync(vote, ct)).Count;
         if (vote.TotalEligible == 0) throw new DomainRuleException("该选举范围内没有在册会员。");
 
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         db.Votes.Add(vote);
         await db.SaveChangesAsync(ct);
+
+        // 并发启动只能有一个票箱绑定选举；失败者随事务回滚新票箱。
+        var claimed = await db.Elections
+            .Where(e => e.Id == id &&
+                        (e.Status == ElectionStatus.Preparation || e.Status == ElectionStatus.Candidates) &&
+                        e.VoteId == null)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(e => e.Status, ElectionStatus.Voting)
+                .SetProperty(e => e.VoteId, vote.Id)
+                .SetProperty(e => e.StartAt, e => e.StartAt ?? DateTime.UtcNow)
+                .SetProperty(e => e.Deadline, request.Deadline), ct);
+        if (claimed == 0)
+            throw new DomainRuleException("该选举已由其他请求开始投票。" );
 
         election.Status = ElectionStatus.Voting;
         election.VoteId = vote.Id;
         election.StartAt ??= DateTime.UtcNow;
         election.Deadline = request.Deadline;
-        await db.SaveChangesAsync(ct);
 
         await audit.WriteAsync(actor.Id, "选举开始", "vote", election.Title, ClientIp, ClientAgent, ct);
+        await transaction.CommitAsync(ct);
         return Ok(new { voteId = vote.Id });
     }
 
@@ -697,6 +727,7 @@ public sealed class ElectionsController(
         var now = DateTime.UtcNow;
         var previous = await db.Appointments
             .Where(a => a.OrgUnitId == body.Id && a.RevokedAt == null &&
+                        a.StartAt <= now &&
                         (a.EndAt == null || a.EndAt > now) && a.Role!.Code == roleCode)
             .ToListAsync(ct);
         foreach (var old in previous)
@@ -748,6 +779,7 @@ public sealed class ElectionsController(
         var now = DateTime.UtcNow;
         var active = await db.Appointments
             .Where(a => a.OrgUnitId == body.Id && a.RevokedAt == null &&
+                        a.StartAt <= now &&
                         (a.EndAt == null || a.EndAt > now) && a.Role!.Code == roleCode)
             .ToListAsync(ct);
         foreach (var old in active)
@@ -820,7 +852,8 @@ public sealed class ElectionsController(
         if (election.OrgUnit is null) return 0;
         var roleCodes = election.OrgUnit.SeatRoleCodes();
         var history = await db.Appointments
-            .Where(a => a.MemberId == memberId && a.OrgUnitId == election.OrgUnit.Id)
+            .Where(a => a.MemberId == memberId && a.OrgUnitId == election.OrgUnit.Id &&
+                        a.StartAt <= DateTime.UtcNow)
             .OrderByDescending(a => a.StartAt)
             .Select(a => new { a.StartAt, a.EndAt, a.TermNo, RoleCode = a.Role!.Code })
             .ToListAsync(ct);
@@ -857,6 +890,3 @@ public sealed class ElectionsController(
         return consecutive;
     }
 }
-
-
-

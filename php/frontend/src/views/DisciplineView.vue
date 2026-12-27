@@ -49,6 +49,8 @@ const evidenceLabels = {
 }
 
 const isAdmin = computed(() => session.user?.isAdmin || session.user?.isFounder)
+// 原审判决后冻结证据、听证与审判入口；依法进入再审时由服务端重新开放再审卷宗。
+const canAmendRecord = computed(() => !detail.value?.judgmentAt || detail.value?.status === 'Retrial')
 
 const reportForm = reactive({
   type: 'Report', subjectHandle: '', summary: '', evidence: '', anonymous: true,
@@ -59,8 +61,9 @@ const panelForm = reactive({ judgeIds: [], juryIds: [] })
 const indictmentForm = reactive({ charges: '', proposedSanction: 'Warning', fineAmount: 0, suspensionDays: 0, confiscation: false, defenseDays: 3 })
 const serviceForm = reactive({ docType: '权利告知书', method: 'Platform', deadlineDays: 3, note: '' })
 const evidenceForm = reactive({ type: 'Document', title: '', source: '', description: '', filePath: '', hash: '', exhibitNo: '', isSealed: false })
-const hearingForm = reactive({ hearingAt: '', isPublic: true, participants: '' })
-const recordForm = reactive({ heldAt: '', presidedById: null, participants: '', isPublic: true, transcript: '', statements: '', evidenceNote: '', finalStatement: '', absentNote: '' })
+// 司法听证默认闭门，涉及匿名举报时后端也会强制闭门；公开是明确的例外选择。
+const hearingForm = reactive({ hearingAt: '', isPublic: false, participants: '' })
+const recordForm = reactive({ heldAt: '', presidedById: null, participants: '', isPublic: false, transcript: '', statements: '', evidenceNote: '', finalStatement: '', absentNote: '' })
 const trialForm = reactive({ judgmentNo: '', judgmentSummary: '', judgmentReasoning: '', decision: '', sanctionType: 'Warning', fineAmount: 0, suspensionDays: 0, confiscation: false, unwelcomeMonths: 0, guaranteeRequired: false })
 const trialVotes = ref([])
 const publishForm = reactive({ publicSummary: '' })
@@ -243,6 +246,9 @@ onMounted(async () => { await load(); await loadAux() })
 
   <div v-if="error" class="alert alert-danger py-2 small">{{ error }}</div>
   <div v-if="notice" class="alert alert-success py-2 small">{{ notice }}</div>
+  <div class="alert alert-info py-2 small">
+    权限与隐私提示：受理、听证、质证、审判等按钮仅代表当前会话可见，服务端仍会核验司法权限、案件身份与回避状态；听证默认不公开，匿名检举案件强制不公开，审判作成后原审证据与笔录不可修改。
+  </div>
 
   <div class="card">
     <table class="table align-middle mb-0">
@@ -394,12 +400,12 @@ onMounted(async () => { await load(); await loadAux() })
               <td class="mono">{{ e.exhibitNo }}</td><td>{{ evidenceLabels[e.type] || e.type }}</td>
               <td><strong>{{ e.title }}</strong><div class="muted">{{ e.source }} · {{ e.description }}</div><div v-if="e.hash" class="mono muted">{{ e.hash }}</div></td>
               <td><StatusBadge :status="e.admissibility" :label="e.admissibility" /><div class="muted">{{ e.examinationNote }}</div></td>
-              <td class="text-end"><button v-if="detail.canManage" class="btn btn-sm btn-link" @click="examine(e)">质证</button></td>
+               <td class="text-end"><button v-if="detail.canManage && canAmendRecord" class="btn btn-sm btn-link" @click="examine(e)">质证</button></td>
             </tr>
             <tr v-if="!detail.evidenceItems.length"><td colspan="5" class="muted">暂无证据</td></tr>
           </tbody>
         </table></div>
-        <div v-if="detail.canManage" class="row g-2 small">
+        <div v-if="detail.canManage && canAmendRecord" class="row g-2 small">
           <div class="col-md-2"><select v-model="evidenceForm.type" class="form-select form-select-sm"><option v-for="(label, key) in evidenceLabels" :key="key" :value="key">{{ label }}</option></select></div>
           <div class="col-md-3"><input v-model="evidenceForm.title" class="form-control form-control-sm" placeholder="证据名称" /></div>
           <div class="col-md-2"><input v-model="evidenceForm.source" class="form-control form-control-sm" placeholder="来源" /></div>
@@ -409,7 +415,7 @@ onMounted(async () => { await load(); await loadAux() })
       </div>
 
       <div v-show="tab === 'trial'">
-        <div v-if="detail.canManage" class="border-bottom pb-3">
+        <div v-if="detail.canManage && canAmendRecord" class="border-bottom pb-3">
           <div class="section-title">听证排期</div>
           <div class="row g-2 small">
             <div class="col-md-4"><input v-model="hearingForm.hearingAt" type="datetime-local" class="form-control form-control-sm" /></div>
@@ -422,7 +428,7 @@ onMounted(async () => { await load(); await loadAux() })
           <div class="d-flex justify-content-between"><strong>听证 {{ formatDate(h.scheduledAt) }}</strong><span>{{ h.heldAt ? '已举行' : '待举行' }}</span></div>
           <div class="muted">参加：{{ h.participants || '—' }} · {{ h.isPublic ? '公开' : '不公开' }}</div>
           <div v-if="h.transcript" class="alert alert-light small mt-2 mb-0"><div><strong>笔录：</strong>{{ h.transcript }}</div><div><strong>陈述：</strong>{{ h.statements }}</div><div><strong>质证：</strong>{{ h.evidenceNote }}</div><div><strong>最后陈述：</strong>{{ h.finalStatement }}</div></div>
-          <div v-if="detail.canManage && !h.heldAt" class="row g-2 mt-1">
+           <div v-if="detail.canManage && canAmendRecord && !h.heldAt" class="row g-2 mt-1">
             <div class="col-md-3"><input v-model="recordForm.transcript" class="form-control form-control-sm" placeholder="听证过程" /></div>
             <div class="col-md-3"><input v-model="recordForm.statements" class="form-control form-control-sm" placeholder="陈述与申辩" /></div>
             <div class="col-md-3"><input v-model="recordForm.evidenceNote" class="form-control form-control-sm" placeholder="质证情况" /></div>
@@ -432,7 +438,7 @@ onMounted(async () => { await load(); await loadAux() })
         </div>
         <div v-if="detail.canManage" class="border-top pt-3">
           <div class="section-title">审判与审判书</div>
-          <div v-if="detail.canTry" class="row g-2 small">
+           <div v-if="detail.canTry && canAmendRecord" class="row g-2 small">
             <div class="col-md-4"><input v-model="trialForm.judgmentSummary" class="form-control form-control-sm" placeholder="事实认定" /></div>
             <div class="col-md-4"><input v-model="trialForm.judgmentReasoning" class="form-control form-control-sm" placeholder="裁判理由" /></div>
             <div class="col-md-4"><input v-model="trialForm.decision" class="form-control form-control-sm" placeholder="决定主文" /></div>
@@ -442,7 +448,7 @@ onMounted(async () => { await load(); await loadAux() })
             <div class="col-md-2"><input v-model.number="trialForm.unwelcomeMonths" type="number" min="0" class="form-control form-control-sm" placeholder="不受欢迎月数" /></div>
             <div class="col-md-3"><div class="form-check"><input id="conf2" v-model="trialForm.confiscation" class="form-check-input" type="checkbox" /><label class="form-check-label" for="conf2">没收个人所得</label></div></div>
           </div>
-          <div v-if="detail.canTry" class="row g-2 small mt-2">
+           <div v-if="detail.canTry && canAmendRecord" class="row g-2 small mt-2">
             <div v-for="v in trialVotes" :key="v.memberId" class="col-md-4 d-flex gap-1 align-items-center">
               <span class="text-nowrap">{{ members.find(m => m.id === v.memberId)?.name || v.memberId }}<small class="muted ms-1">{{ v.roleLabel }}</small></span>
               <select v-model="v.vote" class="form-select form-select-sm"><option value="Guilty">有责</option><option value="NotGuilty">无责</option><option value="Abstain">弃权</option></select>
@@ -528,4 +534,3 @@ onMounted(async () => { await load(); await loadAux() })
     </div>
   </AppModal>
 </template>
-

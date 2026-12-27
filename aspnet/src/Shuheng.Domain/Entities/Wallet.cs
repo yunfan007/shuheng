@@ -24,7 +24,7 @@ public sealed class WalletCard
     public DateTime? VoidedAt { get; set; }
 }
 
-/// <summary>正数为卡密入账，负数为事项缴费。每个来源只能产生一笔流水，保留变动后余额供对账。</summary>
+/// <summary>卡密入账或事项缴费。原交易不能改写；原路退费的冲正分录保存在 FeeCase，查账时合并。</summary>
 public sealed class WalletEntry
 {
     public int Id { get; set; }
@@ -50,4 +50,38 @@ public sealed class MatterCharge
     public string? Payer { get; set; }
     public string? Handler { get; set; }
     public DateTime? PaidAt { get; set; }
+}
+
+/// <summary>只追加的定价版本。生效时间由服务端计算，不允许管理员回填日期绕过预告期。</summary>
+public sealed class FeeNotice
+{
+    public int Id { get; set; }
+    public int TypeId { get; set; }
+    public int PublisherId { get; set; }
+    public string Kind { get; set; } = "";
+    public string Project { get; set; } = "";
+    public string Basis { get; set; } = "";
+    public string Terms { get; set; } = "";
+    public long AmountCents { get; set; }
+    public DateTime PublishedAt { get; set; }
+    public DateTime EffectiveAt { get; set; }
+}
+
+/// <summary>减免、复核与退费分案。只有已批准的钱包退费才记录余额；线下退费必须另有凭证。</summary>
+public sealed class FeeCase
+{
+    public int Id { get; set; }
+    public int MatterId { get; set; }
+    public int ApplicantId { get; set; }
+    public string Kind { get; set; } = "";
+    public long AmountCents { get; set; }
+    public string Reason { get; set; } = "";
+    public string Status { get; set; } = "Pending";
+    public DateTime CreatedAt { get; set; }
+    public DateTime DueAt { get; set; }
+    public int? DecidedById { get; set; }
+    public DateTime? DecidedAt { get; set; }
+    public string? Decision { get; set; }
+    public string? Voucher { get; set; }
+    public long? BalanceCents { get; set; }
 }

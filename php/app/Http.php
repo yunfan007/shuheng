@@ -219,11 +219,17 @@ final class App
         // 只接受应用生成的会话 ID，避免攻击者把自有 ID 塞进 Cookie 造成会话固定。
         ini_set('session.use_strict_mode', '1');
         ini_set('session.use_only_cookies', '1');
+        ini_set('session.use_trans_sid', '0');
+        $sessionDir = SHUHENG_STORAGE . '/sessions';
+        if (!is_dir($sessionDir) && !@mkdir($sessionDir, 0700, true) && !is_dir($sessionDir)) {
+            throw new \RuntimeException('无法创建会话目录。');
+        }
+        ini_set('session.save_path', $sessionDir);
+        session_name('shuheng_sid');
         $sid = $this->request->cookies['shuheng_sid'] ?? '';
         // 没有有效会话 Cookie 时必须显式创建全新 SID，不能依赖 session_id('')；
         // 某些 SAPI 下空值不会清掉残留 ID，会把上一个访客的会话错误地交给新访客。
         session_id($sid && preg_match('/^[A-Za-z0-9]{16,128}$/', $sid) ? $sid : session_create_id());
-        session_name('shuheng_sid');
         session_set_cookie_params([
             'lifetime' => 0, 'path' => '/',
             'secure' => !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off',
@@ -266,7 +272,8 @@ final class App
         if ($this->member['status'] === 'Banned' && !$allow(['/api/auth', '/api/applications', '/api/discipline', '/api/notifications', '/api/dashboard'])) {
             throw new UnauthorizedException('账号处于封禁待表决状态，仅可查看通知与提起申诉。');
         }
-        if (!empty($this->member['force_password_change']) && !str_starts_with($path, '/api/auth')) {
+        if (!empty($this->member['force_password_change'])
+            && !in_array($path, ['/api/auth/me', '/api/auth/change-password', '/api/auth/logout'], true)) {
             throw new UnauthorizedException('请先修改初始口令，再使用其他功能。');
         }
     }
@@ -371,8 +378,8 @@ final class App
 
     private function logError(\Throwable $e): void
     {
-        $dir = SHUHENG_ROOT . '/storage/logs';
-        if (!is_dir($dir)) @mkdir($dir, 0775, true);
+        $dir = SHUHENG_STORAGE . '/logs';
+        if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) return;
         @file_put_contents($dir . '/app.log', sprintf(
             "[%s] %s: %s in %s:%d\n%s\n",
             Support::now(), get_class($e), $e->getMessage(), $e->getFile(), $e->getLine(), $e->getTraceAsString()

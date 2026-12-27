@@ -21,6 +21,7 @@ function seed_database(PDO $pdo): void
     if (strlen($password) < 12) {
         throw new RuntimeException('环境变量 SHUHENG_FOUNDER_PASSWORD 至少 12 位；仓库不提供内置默认口令。');
     }
+    $demo = defined('SHUHENG_SEED_DEMO') && SHUHENG_SEED_DEMO;
 
     $now = Support::now();
     $insert = static function (string $table, array $data) use ($pdo): int {
@@ -139,22 +140,28 @@ function seed_database(PDO $pdo): void
             'handle' => $handle, 'nickname' => $handle, 'display_name' => $name, 'email' => $email,
             'password_hash' => $hash, 'org_unit_id' => $orgCode ? $units[$orgCode] : null,
             'category' => $category, 'status' => 'Active', 'is_founder' => $founder ? 1 : 0,
-            'totp_secret' => '', 'totp_enabled' => 0, 'force_password_change' => 0,
+            // 会长只能用部署时注入的独立口令完成首次登录，成功改密后才解除首登限制。
+            'totp_secret' => '', 'totp_enabled' => 0, 'force_password_change' => $founder ? 1 : 0,
             'contact' => $email, 'joined_at' => Support::beforeMonths(18), 'created_at' => Support::beforeMonths(18),
         ]);
         $members[$handle] = $id;
         return $id;
     };
     $addMember('founder', '会长', 'founder@example.org', 'BUREAU', 'Institutional', true);
-    $addMember('vice', '副会长', 'vice@example.org', 'BUREAU', 'Institutional');
-    $addMember('bureau', '局务秘书', 'bureau@example.org', 'BUREAU_OFFICE', 'Institutional');
-    $addMember('judge', '工委会委员', 'judge@example.org', 'COMMITTEE', 'Institutional');
-    $addMember('secretary', '秘书处秘书', 'secretary@example.org', 'SECRETARIAT', 'Institutional');
-    $addMember('arts', '文工团团长', 'arts@example.org', 'ARTS_CORPS', 'Institutional');
-    $addMember('tech', '科工团团长', 'tech@example.org', 'TECH_CORPS', 'Institutional');
-    $addMember('auditor', '审计员', 'auditor@example.org', 'AUDIT_BOARD', 'Institutional');
-    $addMember('member', '会员甲', 'member@example.org', null, 'Client');
-    $addMember('escort', '护航甲', 'escort@example.org', null, 'Escort');
+    // 生产初始化只建立会长；其余示例会员、事项和业务记录必须由开发者显式开启，
+    // 避免把可猜的演示账号及假数据带入运营库。演示模式仍沿用环境注入的独立口令，
+    // 代码和仓库不保存任何演示口令。
+    if ($demo) {
+        $addMember('vice', '副会长', 'vice@example.org', 'BUREAU', 'Institutional');
+        $addMember('bureau', '局务秘书', 'bureau@example.org', 'BUREAU_OFFICE', 'Institutional');
+        $addMember('judge', '工委会委员', 'judge@example.org', 'COMMITTEE', 'Institutional');
+        $addMember('secretary', '秘书处秘书', 'secretary@example.org', 'SECRETARIAT', 'Institutional');
+        $addMember('arts', '文工团团长', 'arts@example.org', 'ARTS_CORPS', 'Institutional');
+        $addMember('tech', '科工团团长', 'tech@example.org', 'TECH_CORPS', 'Institutional');
+        $addMember('auditor', '审计员', 'auditor@example.org', 'AUDIT_BOARD', 'Institutional');
+        $addMember('member', '会员甲', 'member@example.org', null, 'Client');
+        $addMember('escort', '护航甲', 'escort@example.org', null, 'Escort');
+    }
 
     $appoint = static function (string $handle, string $roleCode, ?string $orgCode, string $note = '') use ($members, $roles, $units, $insert): void {
         $insert('appointments', [
@@ -165,15 +172,17 @@ function seed_database(PDO $pdo): void
         ]);
     };
     $appoint('founder', 'FOUNDER', 'BUREAU', '首任');
-    $appoint('vice', 'VICE_FOUNDER', 'BUREAU');
-    $appoint('bureau', 'BUREAU_STAFF', 'BUREAU_OFFICE');
-    $appoint('judge', 'COMMITTEE_MEMBER', 'COMMITTEE');
-    $appoint('secretary', 'SECRETARY', 'SECRETARIAT');
-    $appoint('arts', 'CORPS_LEADER', 'ARTS_CORPS');
-    $appoint('tech', 'CORPS_LEADER', 'TECH_CORPS');
-    $appoint('auditor', 'AUDITOR', 'AUDIT_BOARD');
-    $appoint('member', 'MEMBER', null);
-    $appoint('escort', 'MEMBER', null);
+    if ($demo) {
+        $appoint('vice', 'VICE_FOUNDER', 'BUREAU');
+        $appoint('bureau', 'BUREAU_STAFF', 'BUREAU_OFFICE');
+        $appoint('judge', 'COMMITTEE_MEMBER', 'COMMITTEE');
+        $appoint('secretary', 'SECRETARY', 'SECRETARIAT');
+        $appoint('arts', 'CORPS_LEADER', 'ARTS_CORPS');
+        $appoint('tech', 'CORPS_LEADER', 'TECH_CORPS');
+        $appoint('auditor', 'AUDITOR', 'AUDIT_BOARD');
+        $appoint('member', 'MEMBER', null);
+        $appoint('escort', 'MEMBER', null);
+    }
 
     // ---- 通用事项类型：24 类，覆盖证件、财务、文书、出版、安全、组织、平台 ----
     $matterTypes = [
@@ -242,6 +251,7 @@ function seed_database(PDO $pdo): void
         $insert('certification_subjects', ['certification_id' => $certId, 'name' => $subject[0], 'description' => $subject[1], 'created_at' => $now]);
     }
 
+    if ($demo) {
     // ---- 事项演示 ----
     $cardType = (int) $pdo->query("SELECT id FROM matter_types WHERE code='MB-CARD'")->fetchColumn();
     $issueType = (int) $pdo->query("SELECT id FROM matter_types WHERE code='PLT-ISSUE'")->fetchColumn();
@@ -366,10 +376,11 @@ function seed_database(PDO $pdo): void
         'content' => 'PHP 版已承接旧系统全部业务流程；事项类型、制度库、考试与书籍号模块已就绪。',
         'type' => 'System', 'related_type' => '', 'related_id' => null, 'is_read' => 0, 'created_at' => $now,
     ]);
+    }
 
     foreach ([
         'platform.name' => '枢衡',
-        'platform.organization' => '示例组织',
+        'platform.organization' => $demo ? '示例组织' : (string) (getenv('SHUHENG_ORGANIZATION') ?: ''),
         'vote.default_hours' => '72',
         'vote.removal_hours' => '168',
         'ticket.timeout_days' => '7',

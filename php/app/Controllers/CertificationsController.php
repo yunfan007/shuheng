@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Shuheng\Controllers;
 
+use Shuheng\Auth;
 use Shuheng\Db;
 use Shuheng\DomainException;
 use Shuheng\Labels;
@@ -103,17 +104,25 @@ final class CertificationsController extends Controller
 
     public function holders(): Response
     {
-        $this->app->requireMember();
+        $member = $this->app->requireMember();
+        $isAdmin = Auth::isAdmin((int) $member['id']);
+        $where = $isAdmin ? '' : ' WHERE h.member_id = ?';
+        $params = $isAdmin ? [] : [(int) $member['id']];
         $rows = Db::all(
-            'SELECT h.*, m.display_name AS holder, c.name AS certification, l.name AS level, l.valid_months
+            'SELECT h.id, h.member_id, h.certificate_no, h.issued_at, h.expires_at, h.status,
+                    h.status_reason, c.name AS certification, l.name AS level, m.display_name AS holder
              FROM certification_holders h JOIN members m ON m.id = h.member_id
              JOIN certifications c ON c.id = h.certification_id LEFT JOIN certification_levels l ON l.id = h.level_id
-             ORDER BY h.id DESC'
+             ' . $where . ' ORDER BY h.id DESC', $params
         );
         $now = Support::now();
         foreach ($rows as &$row) {
             $row['expired'] = $row['expires_at'] !== '' && $row['expires_at'] < $now;
             $row['status_label'] = Labels::of($row['status']);
+            if (!$isAdmin) {
+                // 纪律/内部处理理由与数据库会员编号不是持证页所需的公开资料。
+                unset($row['member_id'], $row['status_reason']);
+            }
         }
         return $this->ok($rows);
     }

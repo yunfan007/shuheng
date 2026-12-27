@@ -113,7 +113,8 @@ public sealed class JudicialAuxController(
         var code = await sequence.NextAsync("M", DateTime.UtcNow.Year, ct);
         var mediation = new MediationCase
         {
-            Code = $"M-{DateTime.UtcNow.Year}-{code}", ApplicantId = member.Id,
+            // SequenceService 已返回完整的「M-年份-流水号」。
+            Code = code, ApplicantId = member.Id,
             RespondentId = respondentId.Value, Subject = request.Subject,
             Status = MediationStatus.Requested
         };
@@ -197,7 +198,8 @@ public sealed class JudicialAuxController(
         var code = await sequence.NextAsync("K", DateTime.UtcNow.Year, ct);
         var protest = new JudicialProtest
         {
-            Code = $"K-{DateTime.UtcNow.Year}-{code}", InspectorId = member.Id,
+            // SequenceService 已返回完整的「K-年份-流水号」。
+            Code = code, InspectorId = member.Id,
             Scope = request.Scope, Grounds = request.Grounds, Status = ProtestStatus.Filed
         };
         db.JudicialProtests.Add(protest);

@@ -245,7 +245,7 @@ onUnmounted(() => window.removeEventListener('beforeunload', beforeUnload))
           <thead><tr><th>时间</th><th>业务</th><th>变动</th><th>余额</th><th>票据号</th></tr></thead>
           <tbody><tr v-for="row in ledger.items" :key="row.id">
             <td>{{ formatDate(row.createdAt) }}</td>
-            <td><RouterLink v-if="row.matterId" :to="`/matters/${row.matterId}`">事项缴费 #{{ row.matterId }}</RouterLink><span v-else>充值卡 #{{ row.cardId }}</span></td>
+            <td><RouterLink v-if="row.matterId" :to="`/matters/${row.matterId}`">{{ row.amountCents > 0 ? '原路退费' : '事项缴费' }} #{{ row.matterId }}</RouterLink><span v-else>充值卡 #{{ row.cardId }}</span></td>
             <td :class="row.amountCents > 0 ? 'text-success' : 'text-danger'">{{ row.amountCents > 0 ? '+' : '' }}{{ yuan(row.amountCents) }}</td>
             <td>{{ yuan(row.balanceCents) }}</td><td>{{ row.receiptNo || '—' }}</td>
           </tr></tbody>

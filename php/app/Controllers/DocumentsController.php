@@ -58,7 +58,25 @@ final class DocumentsController extends Controller
         $document['owner_org_unit'] = $this->orgName((int) $document['owner_org_unit_id']);
         $document['uploader'] = $this->memberName((int) $document['uploader_id']);
         $document['status_label'] = Labels::of($document['status']);
-        $document['stamps'] = Db::all('SELECT s.*, m.display_name AS applied_by FROM document_stamps s LEFT JOIN members m ON m.id = s.applied_by_member_id WHERE s.document_id = ? ORDER BY s.id', [$document['id']]);
+        $canViewSecurity = Auth::isAdmin((int) $member['id'])
+            || (int) $document['uploader_id'] === (int) $member['id']
+            || ($document['owner_org_unit_id'] && Auth::canManage((int) $member['id'], (int) $document['owner_org_unit_id']));
+        $rawStamps = Db::all('SELECT id, stamp_name, pos_x, pos_y, page, applied_by_member_id, created_at
+             FROM document_stamps WHERE document_id = ? ORDER BY id', [$document['id']]);
+        $document['stamps'] = array_map(static function (array $stamp) use ($canViewSecurity): array {
+            return [
+                'id' => (int) $stamp['id'], 'stampName' => $stamp['stamp_name'],
+                'posX' => (int) $stamp['pos_x'], 'posY' => (int) $stamp['pos_y'], 'page' => (int) $stamp['page'],
+                'appliedByMemberId' => $canViewSecurity ? (int) $stamp['applied_by_member_id'] : null,
+                // 当前只支持线下用印登记，不返回自填签名或虚假的验签结果。
+                'signatureVerified' => false, 'createdAt' => $stamp['created_at'],
+            ];
+        }, $rawStamps);
+        // 文件相对路径不应成为 API 数据；可见名单/哈希只给文书管理者，普通被授权读者不能枚举 ACL。
+        unset($document['file_path']);
+        if (!$canViewSecurity) {
+            unset($document['visible_org_unit_ids'], $document['visible_member_ids'], $document['content_hash']);
+        }
         $document['can_edit'] = $this->canEdit($document, $member);
         $document['can_stamp'] = $this->canStamp($document, $member);
         Db::insert('document_access_logs', ['document_id' => $document['id'], 'member_id' => $member['id'], 'action' => '查看', 'created_at' => Support::now()]);
@@ -256,22 +274,24 @@ final class DocumentsController extends Controller
         $data = $this->app->request->body;
         $stampName = trim(Support::str($data['stampName'] ?? ''));
         if ($stampName === '') throw new DomainException('请填写印章名称。');
-        $signature = trim(Support::str($data['signature'] ?? ''));
-        if ($signature === '') throw new DomainException('用印必须同时提交承办人的电子签名。');
+        if (trim(Support::str($data['signature'] ?? '')) !== '') {
+            throw new DomainException('当前仅支持线下用印登记，不接受自填签名；电子签章验签尚未接入。');
+        }
         $page = max(1, Support::int($data['page'] ?? 1, 1));
         Db::insert('document_stamps', [
             'document_id' => $document['id'], 'stamp_name' => $stampName,
             'image_path' => '', 'pos_x' => Support::int($data['posX'] ?? 0), 'pos_y' => Support::int($data['posY'] ?? 0),
             'page' => $page, 'applied_by_member_id' => $member['id'],
-            'signature' => $signature, 'created_at' => Support::now(),
+            // 旧字段保留兼容，但线下登记不得写入自填签名。
+            'signature' => '', 'created_at' => Support::now(),
         ]);
         Db::update('documents', [
             'status' => 'Effective',
             'effective_at' => $document['effective_at'] ?: Support::now(),
             'updated_at' => Support::now(),
         ], 'id = ?', [$document['id']]);
-        $this->app->audit('文书用印', 'document', "{$document['code']} 加盖「{$stampName}」于第 {$page} 页");
-        return $this->ok(['ok' => true]);
+        $this->app->audit('文书线下用印登记', 'document', "{$document['code']} 加盖「{$stampName}」于第 {$page} 页（未进行电子签章验签）");
+        return $this->ok(['ok' => true, 'mode' => 'OfflineStampRegistration', 'electronicSignatureVerified' => false]);
     }
 
     private function isVisible(array $document, array $member): bool
@@ -305,7 +325,8 @@ final class DocumentsController extends Controller
     private function canStamp(array $document, array $member): bool
     {
         if (in_array($document['status'], ['Revoked', 'Archived'], true)) return false;
-        return Auth::isAdmin((int) $member['id']) || ($document['owner_org_unit_id'] && Auth::canManage((int) $member['id'], (int) $document['owner_org_unit_id']));
+        // 电子签章验签尚未接入；仅会长/副会长等受控授权可登记线下用印。
+        return Auth::isBureau((int) $member['id']);
     }
 
     private function listed(?string $list, int $id): bool

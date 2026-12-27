@@ -9,13 +9,16 @@ namespace Shuheng;
  */
 final class Auth
 {
+    /** 仅这些会员状态允许保留会话；停权、开除、删除及未知状态必须立即失效。 */
+    private const SESSION_STATUSES = ['Active', 'Pending', 'Banned'];
+
     public static function member(): ?array
     {
         $id = (int) ($_SESSION['member_id'] ?? 0);
         if ($id <= 0) return null;
         $member = Db::one('SELECT * FROM members WHERE id = ?', [$id]);
         if (!$member) return null;
-        if (in_array($member['status'], ['Deleted', 'Expelled'], true)) {
+        if (!in_array((string) $member['status'], self::SESSION_STATUSES, true)) {
             self::signOut();
             return null;
         }
@@ -24,6 +27,9 @@ final class Auth
 
     public static function signIn(array $member): void
     {
+        if (!in_array((string) ($member['status'] ?? ''), self::SESSION_STATUSES, true)) {
+            throw new UnauthorizedException('账号当前状态不可建立会话。');
+        }
         if (session_status() === PHP_SESSION_ACTIVE) @session_regenerate_id(true);
         $_SESSION['member_id'] = (int) $member['id'];
         $_SESSION['login_at'] = time();
