@@ -240,7 +240,6 @@ shuheng/
 │  ├─ tex/                 手册 LaTeX、部署指南与架构图
 │  ├─ LICENSE.md
 │  └─ README.md
-├─ docs/                   业务覆盖与限制说明
 ├─ build.ps1               统一构建脚本（键盘菜单 / 命令行参数）
 ├─ LICENSE.md              仓库级许可证（原样保留）
 └─ README.md
@@ -251,7 +250,7 @@ shuheng/
 - **ASP.NET 版手册**：`aspnet/tex/shuheng-manual.tex`；编译版随 [Releases](https://github.com/yunfan007/shuheng/releases/latest) 发布。
 - **PHP 版手册**：`php/tex/manual.tex`；编译版随 Releases 发布。
 - **PHP 生产部署指南**：`php/tex/DEPLOYMENT.md`，覆盖 Nginx/Apache、PHP-FPM、权限、备份、升级回滚与故障排查。
-- **业务覆盖与限制**：`docs/BUSINESS_COVERAGE.md`，逐章说明纲要 73 章的实际流程、人工事项、未实现范围与部署注意事项。
+- **业务覆盖与限制**：两套手册均含“业务覆盖范围与剩余限制”章节（`tex/business-coverage.tex`），逐章说明纲要 73 章的实际流程、人工事项、未实现范围与部署注意事项；编译版见 Releases 中的两本手册。
 - **架构图**：`aspnet/tex/architecture.png` 与 `php/tex/architecture.png`。
 - **接口与实现细节**：以源码中的 XML 注释、控制器路由和各实现 README 为准。
 
